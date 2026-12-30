@@ -14,32 +14,41 @@ source "$repo_root/agents/reconcile/stranded.sh"
 now=$(date +%s); iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 PVMSG="0/20 nodes are available: 5 node(s) didn't match PersistentVolume's node affinity, 15 node(s) had untolerated taint."
 # pending pod <run> <pod> <age s> <message>
-pp() { printf '{"metadata":{"name":"%s","labels":{"tekton.dev/pipelineRun":"%s"},"creationTimestamp":"%s"},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","lastTransitionTime":"%s","message":"%s"}]}}' "$2" "$1" "$(iso $((now - $3)))" "$(iso $((now - $3)))" "$4"; }
+pp() { printf '{"metadata":{"name":"%s","labels":{"tekton.dev/pipelineRun":"%s"},"creationTimestamp":"%s"},"spec":{"volumes":[{"name":"ws","persistentVolumeClaim":{"claimName":"pvc-%s"}}]},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","lastTransitionTime":"%s","message":"%s"}]}}' "$2" "$1" "$(iso $((now - $3)))" "$1" "$(iso $((now - $3)))" "$4"; }
 { echo '{"items":['; pp gone-run gone-run-pod 1200 "$PVMSG"; echo ,; pp live-run live-run-pod 1200 "$PVMSG"; echo ,
   pp fresh-run fresh-run-pod 120 "$PVMSG"; echo ,; pp other-run other-run-pod 1200 "0/20 nodes are available: 20 Insufficient cpu."; echo ,
   pp max-run-resume3 max-pod 1200 "$PVMSG"; echo ']}'; } > "$w/pending.json"
 echo '{"items":[{"metadata":{"name":"n1"}},{"metadata":{"name":"n2"}}]}' > "$w/nodes.json"
-runpods() { case "$1" in
-  gone-run) echo '{"items":[{"metadata":{"name":"gone-run-load"},"spec":{"nodeName":"kamil-poc-gone"}},{"metadata":{"name":"gone-run-pod"},"spec":{}}]}' ;;
-  live-run) echo '{"items":[{"metadata":{"name":"live-run-load"},"spec":{"nodeName":"n1"}},{"metadata":{"name":"live-run-pod"},"spec":{}}]}' ;;
-  max-run-resume3) echo '{"items":[{"metadata":{"name":"x"},"spec":{"nodeName":"kamil-poc-gone"}}]}' ;;
-  *) echo '{"items":[]}' ;; esac; }
+# every pod of every run, with its node and its volume: the workspace pod and the authorize pod (no PVC, another node)
+allpods() { cat <<J
+{"items":[
+ {"metadata":{"name":"gone-auth","labels":{"tekton.dev/pipelineRun":"gone-run"}},"spec":{"nodeName":"n2"}},
+ {"metadata":{"name":"gone-load","labels":{"tekton.dev/pipelineRun":"gone-run"}},"spec":{"nodeName":"kamil-poc-gone","volumes":[{"persistentVolumeClaim":{"claimName":"pvc-gone-run"}}]}},
+ {"metadata":{"name":"live-load","labels":{"tekton.dev/pipelineRun":"live-run"}},"spec":{"nodeName":"n1","volumes":[{"persistentVolumeClaim":{"claimName":"pvc-live-run"}}]}},
+ {"metadata":{"name":"live-auth","labels":{"tekton.dev/pipelineRun":"live-run"}},"spec":{"nodeName":"kamil-poc-gone"}},
+ {"metadata":{"name":"max-load","labels":{"tekton.dev/pipelineRun":"max-run-resume3"}},"spec":{"nodeName":"kamil-poc-gone","volumes":[{"persistentVolumeClaim":{"claimName":"pvc-max-run-resume3"}}]}}
+]}
+J
+}
 orig() { jq -cn --arg n "$1" '{apiVersion:"tekton.dev/v1",kind:"PipelineRun",metadata:{name:$n,labels:{"tekton.dev/pipeline":"p","ai-factory/x":"1"},annotations:{"ai-factory/requested-at":"2026-12-29T13:24:23Z","ai-factory/delivery":"d1"}},spec:{pipelineRef:{name:"pr-comment-agent"},params:[{name:"pr-number",value:"10176"}]}}'; }
 : > "$w/k8s.log"
 api() { local m="$1" p="$2" out="$3"; shift 3; echo "$m $p $*" >> "$w/k8s.log"
   case "$m $p" in
     "GET /api/v1/namespaces/ai-factory/pods?fieldSelector"*) cp "$w/pending.json" "$out"; echo 200 ;;
-    "GET /api/v1/namespaces/ai-factory/pods?labelSelector"*) runpods "${p##*%3D}" > "$out"; echo 200 ;;
+    "GET /api/v1/namespaces/ai-factory/pods?labelSelector"*) if [ "$GONE_PODS" = 1 ]; then echo '{"items":[]}' > "$out"; else allpods > "$out"; fi; echo 200 ;;
     "GET /api/v1/nodes") cp "$w/nodes.json" "$out"; echo 200 ;;
     "GET /apis/tekton.dev/v1/namespaces/ai-factory/pipelineruns/"*) orig "${p##*/}" > "$out"; echo 200 ;;
     "POST "*) echo '{}' > "$out"; echo 201 ;;
     "PATCH "*) echo '{}' > "$out"; echo 200 ;;
     *) echo '{}' > "$out"; echo 404 ;; esac; }
+GONE_PODS=0
 echo enforce > "$MODE_DIR/stranded"
 out="$(stranded_tick 2>&1)"; echo "$out" | sed 's/^/  | /'
 check "stranded run is created again as <run>-resume1" "grep -q '^POST .*pipelineruns ' '$w/k8s.log' && [ \"\$(grep -c '^POST ' '$w/k8s.log')\" = 1 ]"
 check "the new run is waiting, class stranded, resume-of the old one" "jq -e '.metadata.name == \"gone-run-resume1\" and .spec.status == \"PipelineRunPending\" and .metadata.labels[\"ai-factory/failure-class\"] == \"stranded\" and .metadata.annotations[\"ai-factory/resume-of\"] == \"gone-run\" and .metadata.annotations[\"ai-factory/delivery\"] == \"d1\" and (.metadata.labels | has(\"tekton.dev/pipeline\") | not)' '$STATE/stranded/new.json' >/dev/null"
 check "the old run is cancelled, and only it" "[ \"\$(grep '^PATCH ' '$w/k8s.log' | wc -l)\" = 1 ] && grep -q '^PATCH .*pipelineruns/gone-run .*Cancelled' '$w/k8s.log'"
+check "authorize pod on a live node, workspace node gone: detected (pod order and the authorize node do not matter)" "grep -q 'gone-run gone-run-pod kamil-poc-gone' '$STATE/stranded/found.txt'"
+check "workspace node alive, authorize node gone: not detected" "! grep -q 'live-run' '$STATE/stranded/found.txt'"
 check "node still exists / fresh / other reason: untouched" "! grep -q 'live-run\|fresh-run\|other-run' <<<\"\$(grep '^POST \|^PATCH ' '$w/k8s.log')\""
 check "used-up chain (resume3) is left and said so" "grep -q 'max-run-resume3.*used up' <<<\"\$out\" && ! grep -q 'max-run-resume4' '$w/k8s.log'"
 check "the log line factory.stranded is written" "grep -q 'factory.stranded {\"run\":\"gone-run\"' <<<\"\$out\""
@@ -49,4 +58,11 @@ check "observe writes nothing" "! grep -q '^POST \|^PATCH ' '$w/k8s.log' && grep
 : > "$w/k8s.log"; echo off > "$MODE_DIR/stranded"
 stranded_tick >/dev/null 2>&1
 check "off reads nothing" "[ ! -s '$w/k8s.log' ]"
+# the earlier pods are gone (pod garbage collector): the noted node of the volume still decides, a run never noted is left
+: > "$w/k8s.log"; echo enforce > "$MODE_DIR/stranded"; GONE_PODS=1
+stranded_tick >/dev/null 2>&1
+check "earlier pods deleted: the noted node still detects it" "grep -q '^PATCH .*pipelineruns/gone-run ' '$w/k8s.log'"
+rm -rf "$STATE/stranded"; mkdir -p "$STATE/stranded"; : > "$w/k8s.log"
+stranded_tick >/dev/null 2>&1
+check "earlier pods deleted and never noted: nothing is touched" "! grep -q '^POST \|^PATCH ' '$w/k8s.log'"
 echo "$fails failed"; exit $((fails > 0))

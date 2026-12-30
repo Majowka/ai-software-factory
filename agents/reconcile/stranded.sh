@@ -7,8 +7,9 @@
 # PVC, so report-failure never runs and the resume of resume.sh never sees the run; run-pruner touches only finished runs.
 #
 # stranded_tick (every tick, after resume_runs): a Pending pod of a run, unscheduled for STRANDED_MINUTES (10), whose
-# PodScheduled message names the PersistentVolume node affinity, and whose run already has a pod on a node that does not exist
-# any more (read from the earlier pods of the same run). Then the run is created again as <base>-resume<n> (waiting; same spec,
+# PodScheduled message names the PersistentVolume node affinity, and whose volume (PVC claim) was last noted on a node that does
+# not exist any more. The node is noted every tick from the pods that mount the claim (stranded_note): the earlier pods are deleted by
+# the pod garbage collector once the node is gone, and a pod without a workspace (authorize) may run elsewhere. Then the run is created again as <base>-resume<n> (waiting; same spec,
 # labels ai-factory/failure-class=stranded) and the stranded run is cancelled. At most STRANDED_MAX (3) such resumes per chain.
 # Switch `stranded` (mode.sh): off | observe | enforce; observe logs once per run what it would do. Needs only what run-dispatcher
 # already has: pods list, nodes list (ClusterRole run-dispatcher-capacity), pipelineruns get / create / patch. No Role change.
@@ -17,38 +18,53 @@
 STRANDED_DIR="${STRANDED_DIR:-$STATE/stranded}"
 mkdir -p "$STRANDED_DIR"
 
+# stranded_note: remembers where the volume of each run is (<run> <claim> <node>, the last reading wins), read from every pod that
+# mounts a PVC. The earlier pods of a run are deleted by the pod garbage collector once their node is gone (completed ones too), so the
+# node of the volume cannot be read afterwards, only noted before. Kept in $STRANDED_DIR/volume-node.txt (the last 2000 lines).
+# A pod without a workspace (authorize) mounts no PVC and is not noted: it may run on another node.
+stranded_note() {
+  local d="$STRANDED_DIR" code
+  code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun" "$d/all-pods.json" --max-time 20)"
+  [ "${code: -3}" = 200 ] || return 0
+  jq -r '.items[] | select((.spec.nodeName // "") != "") | .spec.nodeName as $n | .metadata.labels["tekton.dev/pipelineRun"] as $r
+    | select($r != null) | .spec.volumes[]? | select(.persistentVolumeClaim != null) | "\($r) \(.persistentVolumeClaim.claimName) \($n)"' \
+    "$d/all-pods.json" 2>/dev/null | sort -u > "$d/noted.txt" || return 0
+  [ -s "$d/noted.txt" ] || return 0
+  { cat "$d/volume-node.txt" 2>/dev/null; cat "$d/noted.txt"; } | tail -n 2000 > "$d/volume-node.new" && mv "$d/volume-node.new" "$d/volume-node.txt"
+}
+
 # stranded_find: lines "<run> <pod> <node>" of the stranded runs, nothing when none or when something cannot be read
 # (fail closed: a run is never touched on a partial reading)
 stranded_find() {
   local d="$STRANDED_DIR" code
   code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?fieldSelector=status.phase%3DPending&limit=200" "$d/pending.json" --max-time 20)"
   [ "${code: -3}" = 200 ] || return 0
-  # candidates: a pod of a run, unschedulable for the whole grace, because of the volume's node affinity
+  # candidates: a pod of a run, unschedulable for the whole grace, because of the volume's node affinity: "<run> <pod> <claim>" per claim
   jq -r --argjson min "${STRANDED_MINUTES:-10}" '.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] != null)
     | (.status.conditions // [] | map(select(.type == "PodScheduled" and .status == "False")) | first) as $c
     | select($c != null and (($c.message // "") | contains("PersistentVolume'"'"'s node affinity"))
       and ((now - (($c.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601? // now)) > ($min * 60)))
-    | "\(.metadata.labels["tekton.dev/pipelineRun"]) \(.metadata.name)"' "$d/pending.json" > "$d/cand.txt" 2>/dev/null || return 0
+    | . as $p | ($p.spec.volumes // [])[] | select(.persistentVolumeClaim != null)
+    | "\($p.metadata.labels["tekton.dev/pipelineRun"]) \($p.metadata.name) \(.persistentVolumeClaim.claimName)"' "$d/pending.json" > "$d/cand.txt" 2>/dev/null || return 0
   [ -s "$d/cand.txt" ] || return 0
   code="$(api GET "/api/v1/nodes" "$d/nodes.json" --max-time 20)"
   [ "${code: -3}" = 200 ] || return 0
   jq -e '.items | length > 0' "$d/nodes.json" >/dev/null 2>&1 || return 0
-  local run pod node
-  while read -r run pod; do
-    # the node of the volume: where an earlier pod of the same run ran (all of them are bound to the one PVC)
-    code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun%3D${run}" "$d/run-pods.json" --max-time 20)"
-    [ "${code: -3}" = 200 ] || continue
-    node="$(jq -r --arg p "$pod" '[.items[] | select(.metadata.name != $p and (.spec.nodeName // "") != "") | .spec.nodeName] | first // ""' "$d/run-pods.json" 2>/dev/null)"
+  local run pod claim node
+  while read -r run pod claim; do
+    # the node of this claim, as noted while its earlier pods still existed
+    node="$(awk -v r="$run" -v c="$claim" '$1 == r && $2 == c { n = $3 } END { print n }' "$d/volume-node.txt" 2>/dev/null)"
     [ -n "$node" ] || continue
     jq -e --arg n "$node" 'any(.items[]; .metadata.name == $n)' "$d/nodes.json" >/dev/null 2>&1 && continue
     echo "$run $pod $node"
-  done < "$d/cand.txt"
+  done < "$d/cand.txt" | sort -u
 }
 
 # stranded_tick
 stranded_tick() {
   local m d="$STRANDED_DIR" runs_path="/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns"
   m="$(mode stranded)"; [ "$m" != off ] || return 0
+  stranded_note
   stranded_find > "$d/found.txt" 2>/dev/null || return 0
   [ -s "$d/found.txt" ] || return 0
   local run pod node base cur new code
