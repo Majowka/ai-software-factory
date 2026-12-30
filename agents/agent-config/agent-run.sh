@@ -135,11 +135,14 @@ review_diff_size() {
     /^[+-]/ { lines++ }
     END { if (files > 0 && !risky && files <= mf && lines - mech <= ml) print "S" }' "$1"
 }
+# review_small_max_lines: the line limit of review_diff_size for the engine fixed for this review (AGENT_ENGINE_FIXED).
+review_small_max_lines() {
+  if [ "${AGENT_ENGINE_FIXED:-}" = claude-api ]; then echo "${REVIEW_SMALL_MAX_LINES_CLAUDE_API:-1000}"; else echo "${REVIEW_SMALL_MAX_LINES:-300}"; fi
+}
 if [ -z "$size" ] && [ "$task" = REVIEW ] && [ "${AGENT_ROUTE_TAG:-}" != SELF ] && [ "${REVIEW_SIZE_FROM_DIFF:-on}" = on ]; then
   # On claude-api (a review the pace rule sends there, AGENT_ENGINE_FIXED) a diff of up to REVIEW_SMALL_MAX_LINES_CLAUDE_API (1000) lines is
   # small too: Haiku costs ~1/70 of Sonnet per review and the daily budget is tight. Other engines keep REVIEW_SMALL_MAX_LINES.
-  size="$(ml="${REVIEW_SMALL_MAX_LINES:-300}"; [ "${AGENT_ENGINE_FIXED:-}" = claude-api ] && ml="${REVIEW_SMALL_MAX_LINES_CLAUDE_API:-1000}"
-          REVIEW_SMALL_MAX_LINES="$ml" review_diff_size /workspace/pr.diff 2>/dev/null || true)"
+  size="$(REVIEW_SMALL_MAX_LINES="$(review_small_max_lines)" review_diff_size /workspace/pr.diff 2>/dev/null || true)"
 fi
 scope=""
 if [ -n "$size" ] && declare -F factory_size_scope >/dev/null; then scope="$(factory_size_scope 2>/dev/null)" || scope=""; fi
