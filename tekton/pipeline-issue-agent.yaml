@@ -761,6 +761,13 @@ spec:
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi
 
+              # The workflow guard refused an edit during the run: say so in the summary (comment and pull request), whatever else the run did
+              wf_note="$(source /config/pr-body.sh; pr_workflow_note 2>/dev/null || true)"
+              if [ -n "$wf_note" ]; then
+                { [ ! -s /workspace/out/summary.md ] || { cat /workspace/out/summary.md; echo; }; echo "**Needs a person:** $wf_note"; } > /workspace/out/summary.wf.md
+                mv /workspace/out/summary.wf.md /workspace/out/summary.md
+              fi
+
               # Conventional Commits title proposed by the agent (validated, with a safe default) and Closes/Refs by scope
               source /config/pr-meta.sh
               pr_meta "feat: implement issue #${ISSUE_NUMBER}"
@@ -783,7 +790,7 @@ spec:
                   { echo "No pull request was opened: the agent made no file changes."; echo; cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
                   gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md || true
                 else
-                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "The agent made no file changes, so no pull request was opened. To retry, comment \`@ai\` with an instruction." || true
+                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "The agent made no file changes, so no pull request was opened.${wf_note:+ $wf_note} To retry, comment \`@ai\` with an instruction." || true
                 fi
                 exit 0
               fi

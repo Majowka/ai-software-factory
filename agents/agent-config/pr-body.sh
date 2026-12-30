@@ -18,6 +18,14 @@ plan_tick() {
     }
     { print }'
 }
+# pr_workflow_note: nothing, or one paragraph when the workflow guard refused an edit during the run (out/workflow-denied, agent-run.sh):
+# the factory never changes .github/workflows/, so a person has to make that part (if the task needed it). The names are cut and stripped of backticks and markup.
+pr_workflow_note() {
+  local f="${PR_BODY_OUT:-/workspace/out}/workflow-denied" names
+  [ -s "$f" ] || return 0
+  names="$(grep -v '^$' "$f" | head -n 5 | tr -d '`<>\r' | cut -c1-120 | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')"
+  printf 'The workflow guard refused an edit under `.github/workflows/` during this run (%s). The factory does not change CI workflows: if the task needs that change, it is not done and a person has to make it.' "$names"
+}
 # pr_body_verify: the sections of a description written from the verify outputs in /workspace/out (verification note, CI gates,
 # self-review); pr_body and pr_body_refresh (a later run replaces the sections of the first run) print the same text.
 pr_body_verify() {
@@ -74,6 +82,8 @@ pr_body() {
   cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi | tr -d '\r' | sed 's/<!--/\&lt;!--/g'; }
   printf '%s #%s\n\n' "${PR_KEYWORD:-Resolves}" "$issue"
   pr_body_caution
+  # the workflow guard refused an edit: the part of the task under .github/workflows/ is left to a person (a non-Resolves keyword is pr-meta's job)
+  local wf; wf="$(pr_workflow_note)"; [ -z "$wf" ] || printf '> [!NOTE]\n> %s\n\n' "$wf"
   if [ "${PR_KEYWORD:-Resolves}" = "Refs" ]; then
     if [ -n "${PR_CRITERIA_GAP:-}" ]; then
       printf '> [!NOTE]\n> Partial change: acceptance criteria %s are not met according to the self-review, so the issue stays open and is not marked done.\n\n' "$PR_CRITERIA_GAP"

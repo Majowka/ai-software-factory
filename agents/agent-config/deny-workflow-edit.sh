@@ -99,5 +99,8 @@ else
   printf '%s\n' "$path" >> "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/refused-paths" 2>/dev/null
   what="$(basename "$path")"
 fi
+# what the guard refused, for the end of the run (agent-run.sh workflow_denied_collect -> out/workflow-denied): the final comment says why nothing was changed
+mkdir -p "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}" 2>/dev/null
+printf '%s\n' "$what" | tr -d '\r`' | head -c 200 >> "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/workflow-denied" 2>/dev/null; printf '\n' >> "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/workflow-denied" 2>/dev/null
 jq -cn --arg w "$what" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
   permissionDecisionReason: ("Changing .github/workflows/ is not allowed here (" + $w + "): the factory does not change CI workflows, and nothing was changed. Leave the workflow files as they are. If a repository guard fails because a NEW test file is not listed in a CI workflow or shard, do not edit the workflow: move those tests into an existing test file that CI already runs, or into a test directory CI already covers, and delete the new file. If the task really needs a workflow change, finish the rest and say so under Known limitations in .agent-summary.md.")}}'
