@@ -99,6 +99,10 @@ grep -q "would start" <<<"$out" && ok "sweep_repo: a real failure on a draft kee
 DG_CHECKS='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"}]}'
 out="$(CI_CONFIG_DIR="$(mktemp -d)" DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start" <<<"$out" && ok "sweep_repo: a repository without a draft-gates list keeps the fix run on drafts" || bad "draft no list: $out"
+# the shipped list covers all ten checks that failed on the draft mm#10225 (the first version of the list missed three of them)
+rl="$(mktemp -d)"; cp agents/agent-config/ci-draft-gates--majowka--mesh-manager.txt "$rl/ci-draft-gates--r.txt"
+ten='{"check_runs":[]}'; for n in '📢 CI Status Report' '📊 Quality Gates' 'CI / Smoke' 'CI / Backend' 'CI / Release' 'CI / Artifacts' 'CI / Frontend' '🌉 Bridge Platform Gate' 'CI / Detect Contract' '🐍 Bridge Pipeline Gate'; do ten="$(jq -c --arg n "$n" '.check_runs+=[{name:$n,conclusion:"failure"}]' <<<"$ten")"; done
+CI_CONFIG_DIR="$rl" draft_only_gates r "$ten" && ok "draft_only_gates: the shipped mesh-manager list covers the ten checks of mm#10225" || bad "shipped draft gate list misses a check"
 eval "$orig_gh"
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"2026-12-19T00:10:00Z","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Implementation"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
