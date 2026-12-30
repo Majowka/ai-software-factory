@@ -1060,18 +1060,19 @@ installation) is not read by reconcile (that token cannot): it is its own task, 
 started like any other instead of staying `PipelineRunPending` for ever; the run itself uses the full installation token.
 
 **Router (`ROUTER=on`).** For a task without an `engine` label, a fixed engine (reviews) or a `.factory/factory.yaml` engine,
-`agent-run.sh` scores every engine that has credentials and is not blocked: `remaining x speed x home bonus`, and the best one
-runs the task (the fallbacks stay). `remaining`: OpenCode from its usage endpoint, agy from `agy -p /usage` (no tokens; 0 under the
-`AGY_MIN_*` reserve), both counted as full while half is left; Claude 0 above the hard threshold, `ROUTER_CLAUDE_SOFT` (0.4) above
-`CLAUDE_MIX_5H_PCT` / `CLAUDE_MIX_7D_PCT` (35 / 50, Lease `llm-block-claude-soft`), else 1. `speed` counts only on the critical path
-(`ROUTER_CRITICAL`: plan, implement, fix, ci-fix): `ROUTER_SPEED_AGY` 0.6, because agy's plan on mesh-manager takes 150-310 s;
-triage, requirements and the rest pay no speed penalty, and a tie there goes to agy before Claude. The decision and its reason are
-in the task log (`Router: ...`) and in the run log (`route`). `ROUTER=off` (the default without routing.env) routes as before.
+`agent-run.sh` scores every engine that has credentials, and the best one runs the task (the fallbacks stay). The score is
+`llm_engine_score` (llm-slot.sh, the same one the review router reads): 0 while the engine's Lease `llm-block-<engine>` holds; OpenCode Go
+and claude-api by their pace (`engine_pace.py`: Go from the Lease `llm-block-pace-opencode`, 0.5 when it is not readable; claude-api from today's
+spend against the daily share of the credit, a candidate only for `CLAUDE_API_TASKS`); Claude Max 0.4 under the soft block
+(Lease `llm-block-claude-soft`, from `CLAUDE_MIX_5H_PCT` / `CLAUDE_MIX_7D_PCT`), else 1. agy is read from `agy -p /usage` (no tokens; 0 under
+the `AGY_MIN_*` reserve) and counts 0.6 on plan, implement, fix and ci-fix, because agy's plan on mesh-manager takes 150-310 s. A tie goes to
+the first of opencode, claude-api, claude, agy. The decision and its reason are in the task log (`Router: ...`) and in
+the run log (`route`). `ROUTER=off` (the default without routing.env) routes as before.
 Tests: `agents/tests/router-test.sh`.
 
 **Router for the independent review (`ROUTER_REVIEW=on`).** `review_request` (review-gate.sh) picks the reviewer as the best engine
-other than the implementing one by the engines' Leases (OpenCode and agy 0 while blocked, Claude 0 / `ROUTER_CLAUDE_SOFT` above its
-hard / mix threshold, else 1); each score is multiplied by `ROUTER_REVIEW_SPEED_<ENGINE>` (agy 1.2: the review does not count to the run time, so agy reviews while its window is free, above the `AGY_MIN_*` reserve, and Claude keeps the weekly limit; Claude is the fallback when an agy review cannot run). `ROUTER_REVIEW_SPEED_AGY=0.8` switches back: agy reviews only when Claude is above its mix threshold (0.4) or the others are out. agy can review (Kamil, 2026-12-07):
+other than the implementing one by the engines' Leases (`llm_engine_score`: a block = 0, Go and claude-api by their pace, Claude 0.4 above
+its mix threshold, else 1); each score is multiplied by `ROUTER_REVIEW_SPEED_<ENGINE>` (agy 1.2: the review does not count to the run time, so agy reviews while its window is free, above the `AGY_MIN_*` reserve, and Claude keeps the weekly limit; Claude is the fallback when an agy review cannot run). `ROUTER_REVIEW_SPEED_AGY=0.8` switches back: agy reviews only when Claude is above its mix threshold (0.4) or the others are out. agy can review (Kamil, 2026-12-07):
 the `pr-review-agent` review step gets `AGY_AUTH`, the review skill is appended to agy's prompt file (agy has no skill tool), and the
 review has no silent fallback inside agent-run.sh (`AGENT_NO_FALLBACK`), but an agy review that cannot run (usage below the reserve, no login) is retried at once on the next engine by the review step (see "A lost review is a factory bug", #391). An empty review is a lost review too: a `review.json` with no remark and none of the changed files in `checked` (the skeleton the skill writes first, asf#743: "code inspection in progress") is dropped by the review step (`review-complete.sh`, `review_read_none`), the review runs again on the next engine (or once more on the same one), and when it is still empty the step fails and nothing is posted. The changed files come from the `diff --git` headers; a quoted path in a header makes no claim.
 `AUTO_REVIEW_ENGINE_FOR_AGY=claude` is the default when agy implemented. `ROUTER_REVIEW=off`: the `AUTO_REVIEW_ENGINE_FOR_*` mapping as before.

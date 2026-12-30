@@ -63,11 +63,12 @@ claude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }
 llm_pace_score() { local v; case "$1" in claude-api) v="${APACE:-1}" ;; opencode) v="${GPACE:-1}" ;; esac; [ "$v" = unknown ] && { echo 1; return 1; }; echo "$v"; }
 llm_pace_zero() { local v; v="$(llm_pace_score "$1")" || return 1; awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; }
 S
+  awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/cfg/llm-slot.sh"
 }
 stub
 rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 cfg 2027-01-25
-check "route: one log line with the score of every candidate and the choice" '[ "$(OB=1 rv opencode claude 2>&1 >/dev/null | grep -c "^review-route impl=opencode default=claude scores: claude-api=1.0000 claude=1.0000 agy=0.8000 -> claude-api (1.0000)$")" = 1 ]'
+check "route: one log line with the score of every candidate and the choice" '[ "$(OB=1 rv opencode claude 2>&1 >/dev/null | grep -c "^review-route impl=opencode default=claude scores: opencode=0.0000 claude-api=1.0000 claude=1.0000 agy=0.8000 -> claude-api (1.0000)$")" = 1 ]'
 check "route: Go blocked, claude-api under the pace: claude-api reviews in front of Max" '[ "$(OB=1 rv opencode claude)" = claude-api ]'
 check "route: Go free with room (score 1), claude-api under the pace: Go first (a tie goes to Go)" '[ "$(OB=0 rv claude opencode)" = opencode ]'
 check "route: Go over its pace (0): not Go, claude-api reviews" '[ "$(OB=0 GPACE=0 rv agy opencode)" = claude-api ]'
@@ -94,6 +95,12 @@ check "reserve: no CLAUDE_API_PACE_END: no daily cap, as before" '[ "$(OB=1 CB=1
 cfg 2027-01-25
 # 28.12: Go (a week and a month over the pace) took 293 of 296 reviews; every score is 0 or blocked: the empty list does not name Go
 check "28.12: Go over its pace (0), Max blocked, agy blocked, claude-api at 0: the last resort is the default (Max), never Go" '[ "$(OB=0 GPACE=0 CB=1 AB=1 APACE=0 rv agy claude)" = claude ]'
-check "28.12: implementation on Max, Go over its pace, agy blocked, claude-api over twice the pace: nobody scores, the default reviewer (opencode, as passed) is returned" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = opencode ]'
+check "28.12: implementation on Max, Go over its pace, agy blocked, claude-api over twice the pace: nobody else scores, Max (own family, less independent), never Go" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = claude ]'
+# empty list (30.12 19:03: impl=claude, Go 0, agy blocked returned opencode): the family of the implementation stands in, by its own pace
+check "30.12: implementation on Max, Go 0, agy blocked, claude-api 1.0, Max soft (0.4): claude-api reviews" '[ "$(OB=0 GPACE=0 AB=1 CS=1 APACE=1 rv claude opencode)" = claude-api ]'
+check "30.12: implementation on Max, Go 0, agy blocked, claude-api over its pace, Max free: Max reviews" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = claude ]'
+check "30.12: implementation on Max, Go 0, agy blocked, Max and claude-api closed: still not Go (the default becomes the Claude engine)" '[ "$(OB=0 GPACE=0 AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
+check "30.12: implementation on Max, Go BLOCKED with an unreadable pace, agy blocked, Max and claude-api closed: not Go (the block counts as 0 too)" '[ "$(OB=1 GPACE=unknown AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
+check "30.12: implementation on Max, Go with room (1): Go still reviews (another family first)" '[ "$(OB=0 GPACE=1 AB=1 APACE=1 rv claude opencode)" = opencode ]'
 [ "$failed" = 0 ] || { echo "FAILED"; exit 1; }
 echo "all ok"

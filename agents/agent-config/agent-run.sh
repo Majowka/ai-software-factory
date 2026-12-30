@@ -1394,82 +1394,65 @@ run_agy() { # $1: note for the header
   break
   done
 }
-# Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a
-# factory.yaml engine, every engine that has credentials and is not blocked gets a score
-#   remaining x speed x (ROUTER_HOME_BONUS if it is the engine routing.env names)
-# and the best one runs the task (the fallbacks below stay). remaining: OpenCode = 1 - the largest window percent of its
-# usage endpoint, agy = the smaller remaining share of `agy -p /usage` (Gemini 5 h / week; 0 under the reserve), both counted as full
-# while at least half is left (remaining / 0.5, at most 1), Claude = 0 above the
-# hard threshold (llm-block-claude), ROUTER_CLAUDE_SOFT (0.4) above the mix threshold (llm-block-claude-soft), else 1. speed:
-# for the tasks on the critical path (ROUTER_CRITICAL) ROUTER_SPEED_<ENGINE>, otherwise 1 (a slower engine costs nothing in
-# triage, requirements, the reviews). Decision and reason go to the log and the run log (route).
+# Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a factory.yaml engine, every engine
+# with credentials gets a score and the best one runs the task (the fallbacks below stay): llm_engine_score (llm-slot.sh, the same one the review router
+# reads: a block = 0, Go and claude-api by the pace of engine_pace.py, Max 0.4 under the soft block) and, for agy, its own `/usage` reading
+# (agy_remaining). Ties go to the first of opencode, claude-api, claude, agy (the old home bonus of the engine in routing.env is gone: Max kept its ties against agy by it). claude-api is a candidate only for the tasks of
+# CLAUDE_API_TASKS. agy counts 0.6 on the critical path (plan, implement, fix, ci-fix: it is slower there). Decision and reason go to the log and
+# the run log (route).
 route_reason=""
-router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no credentials
-  local e="$1" u r a b agy_home
-  case "$e" in
-    claude)
-      [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "-"; return; }
-      if [ "$(llm_block_until claude)" -gt "$(date +%s)" ]; then echo 0
-      elif [ "$(llm_block_until claude-soft)" -gt "$(date +%s)" ]; then echo "$(pick ROUTER_CLAUDE_SOFT 0.4)"; else echo 1; fi ;;
-    claude-api)
-      claude_api_ready || { echo "-"; return; }
-      claude_api_task_ok || { echo "-"; return; }
-      if [ "$(llm_block_until claude-api)" -gt "$(date +%s)" ]; then echo 0; else echo 1; fi ;;
-    opencode)
-      [ -n "${OPENCODE_API_KEY:-}" ] || { echo "-"; return; }
-      if [ "$(llm_block_until opencode)" -gt "$(date +%s)" ]; then echo 0; return; fi
-      u="$(curl -q -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
-      r="$(jq -r '[.usage[]? | select(.status != "ok") | 1] | length' <<<"$u" 2>/dev/null)"
-      if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
-      jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;
-    agy)
-      [ -n "${AGY_AUTH:-}" ] || { echo "-"; return; }
-      if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
-      grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
-      agy_home="$(mktemp -d)" || { echo 0; return; }
-      chmod 700 "$agy_home" || { rm -rf "$agy_home"; echo 0; return; }
-      if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
-        rm -rf "$agy_home"; echo 0; return
-      fi
-      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x
-      rm -f "$ucache"
-      u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
-      printf '%s' "$u" > "$ucache"
-      rm -rf "$agy_home"
-      now_ts="$(date +%s)"
-      # The two pools of agy (Gemini, Claude and GPT) are independent: agy is as usable as its best pool that is not closed
-      for pp in $(pick AGY_POOLS "gemini claude"); do
-        [ "$(llm_block_until "agy-${pp}")" -gt "$now_ts" ] && continue
-        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
-        if [ "$gu" = "-" ]; then
-          [ "$pp" = gemini ] || continue
-          g5f=1; gwf=1; gu=0
-        fi
-        if [ "$gu" -gt "$now_ts" ]; then
-          declare -F llm_block_set >/dev/null && llm_block_set "agy-${pp}" "$gu" "agy ${pp} usage below the reserve" >/dev/null
-          continue
-        fi
-        x="$(awk -v a="$g5f" -v b="$gwf" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }')"
-        best="$(awk -v x="$x" -v y="$best" 'BEGIN{print (x > y ? x : y)}')"
-      done
-      echo "$best" ;;
-  esac
+agy_remaining() { # fraction 0..1: the smaller remaining share of the best open pool of agy (Gemini 5 h / week), counted as full while half is left
+  local u agy_home
+  grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
+  agy_home="$(mktemp -d)" || { echo 0; return; }
+  chmod 700 "$agy_home" || { rm -rf "$agy_home"; echo 0; return; }
+  if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
+    rm -rf "$agy_home"; echo 0; return
+  fi
+  local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x
+  rm -f "$ucache"
+  u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
+  printf '%s' "$u" > "$ucache"
+  rm -rf "$agy_home"
+  now_ts="$(date +%s)"
+  # The two pools of agy (Gemini, Claude and GPT) are independent: agy is as usable as its best pool that is not closed
+  for pp in $(pick AGY_POOLS "gemini claude"); do
+    [ "$(llm_block_until "agy-${pp}")" -gt "$now_ts" ] && continue
+    read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
+    if [ "$gu" = "-" ]; then
+      [ "$pp" = gemini ] || continue
+      g5f=1; gwf=1; gu=0
+    fi
+    if [ "$gu" -gt "$now_ts" ]; then
+      declare -F llm_block_set >/dev/null && llm_block_set "agy-${pp}" "$gu" "agy ${pp} usage below the reserve" >/dev/null
+      continue
+    fi
+    x="$(awk -v a="$g5f" -v b="$gwf" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }')"
+    best="$(awk -v x="$x" -v y="$best" 'BEGIN{print (x > y ? x : y)}')"
+  done
+  echo "$best"
 }
 router_pick() {
-  local e rem speed bonus score best="" bestscore=-1 crit=0 parts="" ce he
-  ce="$(pick ROUTER_CLAUDE_ENGINE claude)"
-  he="$engine"
-  [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$he" = claude ] && [ "$ce" = claude-api ] && he="claude-api"
-  [[ " $(pick ROUTER_CRITICAL 'PLAN IMPLEMENT FIX CI_FIX') " == *" ${task} "* ]] && crit=1
-  # ties go to the engine listed first: on the critical path Claude before agy, elsewhere agy before Claude (spare Claude)
-  for e in $([ "$crit" = 1 ] && echo "opencode ${ce} agy" || echo "opencode agy ${ce}"); do
-    speed=1; [ "$crit" = 1 ] && speed="$(pick "ROUTER_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')" 1)"
-    bonus=1; [ "$e" = "$he" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
-    # agy's reading costs a call (`/usage`, a login unpack): not made when even a full remaining share cannot beat the best so far
-    if [ "$e" = agy ] && ! awk -v s="$speed" -v b="$bonus" -v y="$bestscore" 'BEGIN{exit !(s*b > y)}'; then continue; fi
-    rem="$(router_remaining "$e")"; [ "$rem" != "-" ] || continue
-    score="$(awk -v r="$rem" -v s="$speed" -v b="$bonus" 'BEGIN{printf "%.3f", r*s*b}')"
-    parts="${parts:+${parts} }${e}=${score}(left $(awk -v r="$rem" 'BEGIN{printf "%d", r*100}')%)"
+  local e rem score best="" bestscore=-1 crit=0 parts=""
+  [[ " PLAN IMPLEMENT FIX CI_FIX " == *" ${task} "* ]] && crit=1
+  for e in opencode claude-api claude agy; do
+    case "$e" in
+      opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
+      # fix and ci-fix go to claude-api only on Haiku (Kamil 2026-12-30: Haiku more often): a Sonnet fix would eat the daily share of the reviews
+      claude-api) claude_api_open || continue
+        # plan, implement and triage never run on claude-api through the pace, whatever CLAUDE_API_TASKS says (only ROUTER_CLAUDE_ENGINE=claude-api, the old way back, allows it)
+        [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] || case "$task" in PLAN|IMPLEMENT|TRIAGE) continue ;; esac
+        case "$task" in FIX|CI_FIX) [[ "$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")" == *haiku* ]] || continue ;; esac ;;
+      claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || continue ;;
+      agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
+    esac
+    # agy's reading costs a call (`/usage`, a login unpack): not made when even a full score cannot beat the best so far
+    if [ "$e" = agy ]; then
+      awk -v c="$crit" -v y="$bestscore" 'BEGIN{exit !((c ? 0.6 : 1) > y)}' || continue
+      rem=0; [ "$(llm_engine_score agy)" = 0 ] || rem="$(agy_remaining)"
+      score="$(awk -v r="$rem" -v c="$crit" 'BEGIN{printf "%.3f", r * (c ? 0.6 : 1)}')"
+    else score="$(llm_engine_score "$e")"; fi
+    parts="${parts:+${parts} }${e}=${score}"
     if awk -v x="$score" -v y="$bestscore" 'BEGIN{exit !(x > y)}'; then best="$e"; bestscore="$score"; fi
   done
   [ -n "$best" ] && awk -v x="$bestscore" 'BEGIN{exit !(x > 0)}' || return 1

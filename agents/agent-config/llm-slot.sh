@@ -340,6 +340,20 @@ llm_pace_score() {
 }
 # llm_pace_zero <engine>: exit 0 when the score is known and 0 (over the pace); a score that is unknown or above 0 is not zero
 llm_pace_zero() { local v; v="$(llm_pace_score "$1")" || return 1; awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; }
+# llm_engine_score <opencode|claude-api|claude|agy>: how much of the engine may be used now, 0..1 (the one place of the blocks and the pace; the review
+# router and the router of the tasks both read it). 0 = closed (a block, or over its pace), claude with the soft block 0.4. Go without a readable score
+# (stale Lease, ENGINE_PACE not on) is not proven to have room: 0.5. claude-api needs its budget (claude_api_budget_spent) and a readable pace, else 0.
+llm_engine_score() {
+  local e="$1" b v
+  b="$(llm_block_until "$e" 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
+  [ "$b" -le "$(date +%s)" ] || { echo 0; return; }
+  case "$e" in
+    opencode) v="$(llm_pace_score opencode 2>/dev/null)" && echo "$v" || echo 0.5 ;;
+    claude-api) if claude_api_budget_spent 2>/dev/null; then echo 0; else v="$(llm_pace_score claude-api 2>/dev/null)" && echo "$v" || echo 0; fi ;;
+    claude) [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && echo 0.4 || echo 1 ;;
+    *) echo 1 ;;
+  esac
+}
 # claude_api_budget_spent: the monthly claude-api budget is used up (CLAUDE_API_SPENT_PCT, default 98 %: the Console cut claude-api off at 98.4 % by our count on 2026-12-17; in Lease claude-api-spend, written only by a live
 # claude-api-budget job, never with its DRY_RUN=true) and routing.env lets the subscription take over (CLAUDE_API_SPENT_ENGINE=claude;
 # empty = off). It also holds while Lease llm-block-claude-api is active: the provider itself refused claude-api ("You have reached your
