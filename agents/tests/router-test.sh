@@ -58,7 +58,7 @@ run() { # <task> <engine> <claude block: none|soft|hard> <oc block 0/1> -> route
   ( source "$w/h.sh"; source "$w/router.sh"
     llm_block_until() { case "$1:$CB:$OB" in claude:hard:*) echo 9999999999 ;; claude-soft:soft:*|claude-soft:hard:*) echo 9999999999 ;; opencode:*:1) echo 9999999999 ;; *) echo 0 ;; esac; }
     eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"
-    llm_pace_score() { case "$1" in opencode) echo "${GO_PACE:-1}" ;; claude-api) echo "${CA_PACE:-1}" ;; esac; }
+    llm_pace_score() { [ "${GO_PACE:-}${CA_PACE:-}" = unread ] && return 1; case "$1" in opencode) [ "${GO_PACE:-1}" = unread ] && return 1; echo "${GO_PACE:-1}" ;; claude-api) [ "${CA_PACE:-1}" = unread ] && return 1; echo "${CA_PACE:-1}" ;; esac; }
     claude_api_budget_spent() { return 1; }
     claude_api_open() { return 1; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
@@ -66,6 +66,7 @@ run() { # <task> <engine> <claude block: none|soft|hard> <oc block 0/1> -> route
 }
 sed -i 's/^pick()/pick()/' "$w/h.sh"
 r="$(run IMPLEMENT opencode none 0)"; check "implement, Go with room (pace 1): OpenCode (a tie goes to the first)" '[[ "$r" == opencode\|* ]]'
+r="$(GO_PACE=unread run IMPLEMENT opencode none 0)"; check "implement, Go pace unreadable (0.5): Max wins over Go" '[[ "$r" == claude\|* ]]'
 r="$(GO_PACE=0 run IMPLEMENT opencode none 0)"; check "implement, Go over its pace (0): Claude takes over" '[[ "$r" == claude\|* ]]'
 r="$(run TRIAGE claude soft 0)"; check "triage, Claude above the mix threshold, OpenCode free: OpenCode (no Claude load)" '[[ "$r" == opencode\|* ]]'
 r="$(run PLAN claude none 1)"; check "plan, OpenCode out, Claude fresh: Claude" '[[ "$r" == claude\|* ]]'
@@ -97,7 +98,7 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
     eval "$(awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm_agent_run")"
     llm_block_until() { case "$1:$CB" in claude:hard|claude-soft:hard) echo 9999999999 ;; opencode:*) echo 9999999999 ;; *) echo 0 ;; esac; }
     eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"
-    llm_pace_score() { echo "${CA_PACE:-1}"; }; claude_api_budget_spent() { return 1; }
+    llm_pace_score() { [ "${CA_PACE:-1}" = unread ] && return 1; echo "${CA_PACE:-1}"; }; claude_api_budget_spent() { return 1; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
     pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }
     CB="$2"; task="$1"; engine=claude; ROUTER_CLAUDE_ENGINE=claude CLAUDE_API_TASKS="REVIEW CI_FIX FIX" ANTHROPIC_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
@@ -107,6 +108,7 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
 cm_agent_run="$repo_root/agents/agent-config/agent-run.sh"
 r="$(ca PLAN none)"; check "reserve: Max open, plan: Claude Max, never claude-api" '[[ "$r" == "claude "* ]]'
 r="$(ca REVIEW none)"; check "pace: Max open, review, claude-api under its daily pace (score 1): claude-api first (a tie goes before Max)" '[[ "$r" == "claude-api "* ]]'
+r="$(CA_PACE=unread ca REVIEW none)"; check "pace: claude-api pace unreadable (no CLAUDE_API_PACE_END): score 0, Claude Max" '[[ "$r" == "claude "* ]]'
 r="$(CA_PACE=0 ca REVIEW none)"; check "pace: Max open, review, claude-api over its daily pace (0): Claude Max" '[[ "$r" == "claude "* ]]'
 r="$(CLAUDE_MODEL=haiku ca CI_FIX none)"; check "pace: ci-fix (on Haiku) may run on claude-api (CLAUDE_API_TASKS) while under the pace" '[[ "$r" == "claude-api "* ]]'
 r="$(CLAUDE_API_TASKS="" ca PLAN none)"; check "pace: CLAUDE_API_TASKS empty (every task may use claude-api): plan still not claude-api" '[[ "$r" != "claude-api "* ]]'
