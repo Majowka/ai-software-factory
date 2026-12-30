@@ -17,13 +17,13 @@ cat > "$w/cfg/agent-run.sh" <<'AR'
 #!/usr/bin/env bash
 cat >/dev/null
 echo "$AGENT_ENGINE_FIXED" >> "$W/calls"
-v="RC_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
+v="RC_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]-' '[:upper:]_')"
 rc="${!v:-0}"
-w="WR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
+w="WR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]-' '[:upper:]_')"
 { [ "$rc" -eq 0 ] || [ "${!w:-0}" = 1 ]; } && echo review > "$W/out/review.md"
-nw="NOWR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
+nw="NOWR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]-' '[:upper:]_')"
 [ "${!nw:-0}" = 1 ] && rm -f "$W/out/review.md"
-j="WJ_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
+j="WJ_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]-' '[:upper:]_')"
 [ "${!j:-}" = ok ] && echo '{"findings":[],"checked":["a.py"]}' > "$W/out/review.json"
 [ "${!j:-}" = skel ] && echo '{"verdict":"comment","findings":[]}' > "$W/out/review.json"
 [ "${!j:-}" = bad ] && echo '{"findings":[' > "$W/out/review.json"
@@ -32,14 +32,18 @@ AR
 cp "$repo_root/agents/agent-config/review-complete.sh" "$w/cfg/review-complete.sh"
 printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
-llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
+llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
+llm_pace_score() { [ "${GUNKNOWN:-0}" = 1 ] && { echo 1; return 1; }; [ "$1" = opencode ] && [ "${GZERO:-0}" = 1 ] && { echo 0.0000; return 0; }; echo 1; }
+llm_pace_zero() { case "$1" in opencode) [ "${GZERO:-0}" = 1 ] ;; claude-api) [ "${AZERO:-0}" = 1 ] ;; *) return 1 ;; esac; }
 LS
 run() { # <engine> <implementation> -> prints the calls and the result, exit code of the block
   rm -f "$w/calls" "$w/out/review.md" "$w/out/review.json" "$w/result"
   ( export W="$w" AGENT_ENGINE_FIXED="$1" IMPLEMENT_ENGINE="$2" PROMPT=p AGY_AUTH=a OPENCODE_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
+    [ -z "${API:-}" ] || export ANTHROPIC_IDENTITY_TOKEN_FILE="$w/pr.diff" ANTHROPIC_ORGANIZATION_ID=o ANTHROPIC_SERVICE_ACCOUNT_ID=s ANTHROPIC_FEDERATION_RULE_ID=f
     sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/out/#$w/out/#g" -e "s#/workspace/pr.diff#$w/pr.diff#g" -e "s#/workspace/review.log#$w/log#g" -e "s#\$(results.engine.path)#$w/result#g" "$w/block.sh" > "$w/b.sh"
-    set -e; bash "$w/b.sh" >/dev/null 2>&1 )
+    set -e; bash "$w/b.sh" >"$w/dbg" 2>&1 )
   local rc=$?
+  [ -z "${DBG:-}" ] || { echo "--- dbg"; cat "$w/dbg"; } >&2
   echo "$(paste -sd, "$w/calls" 2>/dev/null)|$(cat "$w/result" 2>/dev/null)|$rc"
 }
 check "agy works: one call, result agy" '[ "$(run agy claude)" = "agy|agy|0" ]'
@@ -94,4 +98,14 @@ printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@'
 check "exit 0 without review.md: the next engine reviews" '[ "$(NOWR_OPENCODE=1 run opencode claude)" = "opencode,agy|agy|0" ]'
 check "exit 0 without review.md, no other engine free: one more try on the same engine, then exit 1" '[ "$(NOWR_AGY=1 B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy,agy|agy|1" ]'
 check "exit 124 without review.md stays unretried" '[ "$(RC_AGY=124 run agy claude)" = "agy|agy|124" ]'
+# 2026-12-29, plan R step 2: an engine over its pace (llm_pace_zero: Go over its weekly or monthly window, claude-api over twice its daily pace) is not tried in the retry either
+check "Go over its pace: agy cannot start, implementation on opencode: Claude reviews" '[ "$(GZERO=1 RC_AGY=75 run agy opencode)" = "agy,claude|claude|0" ]'
+check "Go over its pace: agy cannot start, implementation on claude, agy out: Go as the last resort" '[ "$(GZERO=1 RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
+check "Go over its pace: implementation on none, agy out: claude before Go" '[ "$(GZERO=1 RC_AGY=75 run agy none)" = "agy,claude|claude|0" ]'
+check "Go over its pace: implementation on agy, claude-api first engine out (75): Claude, not Go" '[ "$(GZERO=1 RC_CLAUDE_API=75 run claude-api agy)" = "claude-api,claude|claude|0" ]'
+check "Go score unknown (stale Lease): Go is the last resort, not the first retry" '[ "$(GUNKNOWN=1 RC_AGY=75 run agy none)" = "agy,claude|claude|0" ]'
+check "Go with room: agy cannot start, implementation on claude: Go is tried in its turn" '[ "$(RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
+check "pace: claude-api over twice its pace is not tried in the retry (Max next)" '[ "$(API=1 AZERO=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy|agy|75" ]'
+check "pace: claude-api with room is tried when agy and Max cannot" '[ "$(API=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy,claude-api|claude-api|0" ]'
+rm -f "$w/cfg/routing.env"
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

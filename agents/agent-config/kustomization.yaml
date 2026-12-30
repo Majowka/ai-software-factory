@@ -34,6 +34,7 @@ configMapGenerator:
       - claude-max-probe.sh
       - free-egress-routing.sh
       - engine-state.sh
+      - engine_pace.py
       - debug-scrub.sh
       - factory-event.sh
       - factory-overlay.sh

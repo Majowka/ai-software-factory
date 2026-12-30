@@ -138,6 +138,7 @@ printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { case "$1" in opencode) [ "${B_OC:-0}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${B_AGY:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${B_CL:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${B_CLS:-0}" = 1 ] && echo 9999999999 || echo 0 ;; esac; }
 llm_spend_pct() { echo "${SPEND:-0}"; }
+llm_pace_score() { echo "${GO_PACE:-1}"; }
 LS
 rv() { ( AGENT_CONFIG_DIR="$w/cfg"; source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 check "review: implemented by Claude, OpenCode blocked: agy reviews" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
@@ -157,10 +158,6 @@ printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED
 check "review: ROUTER_CLAUDE_ENGINE=claude-api reviews opencode via claude-api" '[ "$(rv opencode claude-api)" = claude-api ]'
 check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude via claude-api" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
 check "review: claude-api at 49% of the monthly budget: still claude-api" '[ "$(SPEND=49 rv opencode claude-api)" = claude-api ]'
-check "review: claude-api at 50% of the monthly budget: agy reviews (soft 0.4 < 0.8)" '[ "$(SPEND=50 rv opencode claude-api)" = agy ]'
-check "review: claude-api at 80%, agy blocked: claude-api still reviews (0.4 > 0)" '[ "$(SPEND=80 B_AGY=1 rv opencode claude-api)" = claude-api ]'
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\nREVIEW_SPEND_SOFT_PCT=70\n' > "$w/cfg/routing.env"
-check "review: REVIEW_SPEND_SOFT_PCT=70: 60% still claude-api, 70% agy" '[ "$(SPEND=60 rv opencode claude-api)" = claude-api ] && [ "$(SPEND=70 rv opencode claude-api)" = agy ]'
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
 check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude-api via claude-api" '[ "$(B_OC=1 rv claude-api opencode)" = agy ]'
 printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
