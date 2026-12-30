@@ -11,7 +11,8 @@
 # not exist any more. The node is noted every tick from the pods that mount the claim (stranded_note): the earlier pods are deleted by
 # the pod garbage collector once the node is gone, and a pod without a workspace (authorize) may run elsewhere. Then the run is created again as <base>-resume<n> (waiting; same spec,
 # labels ai-factory/failure-class=stranded) and the stranded run is cancelled. At most STRANDED_MAX (3) such resumes per chain.
-# Switch `stranded` (mode.sh): off | observe | enforce; observe logs once per run what it would do. Needs only what run-dispatcher
+# Switch `stranded` (mode.sh): off | observe | enforce; observe logs once per run what it would do and writes nothing but the
+# volume-node annotation of stranded_note (metadata the detection reads; it changes no behaviour of the run). Needs only what run-dispatcher
 # already has: pods list, nodes list (ClusterRole run-dispatcher-capacity), pipelineruns get / create / patch. No Role change.
 # Sourced by resume.sh's caller (reconcile.sh) after resume.sh; needs api, mode, resume_fit, NAMESPACE, STATE.
 
