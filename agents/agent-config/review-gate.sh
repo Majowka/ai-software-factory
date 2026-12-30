@@ -78,8 +78,8 @@ review_engine_route() {
     && ! { [ -n "$pace" ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_pace_zero claude-api ); }; then
     printf '%s' claude-api; return
   fi
-  # Go with a known score of 0 is never the answer, not even as the default: the Claude family stands in (less independent), claude-api or Max by their own blocks
-  if [ "$def" = opencode ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_pace_zero opencode ); then def="$ce"; fi
+  # Go with a score of 0 (over its pace or blocked) is never the answer, not even as the default: the Claude family stands in (less independent), claude-api or Max by their own blocks
+  if [ "$def" = opencode ] && awk -v v="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_engine_score opencode 2>/dev/null )" 'BEGIN{exit !(v != "" && v + 0 == 0)}'; then def="$ce"; fi
   printf '%s' "$def"
 }
 # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)

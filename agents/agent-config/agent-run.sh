@@ -1438,7 +1438,9 @@ router_pick() {
   for e in opencode claude-api claude agy; do
     case "$e" in
       opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
-      claude-api) claude_api_open || continue ;;
+      # fix and ci-fix go to claude-api only on Haiku (Kamil 2026-12-30: Haiku more often): a Sonnet fix would eat the daily share of the reviews
+      claude-api) claude_api_open || continue
+        case "$task" in FIX|CI_FIX) [[ "$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")" == *haiku* ]] || continue ;; esac ;;
       claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || continue ;;
       agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
     esac

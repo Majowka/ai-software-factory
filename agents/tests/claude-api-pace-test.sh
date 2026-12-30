@@ -100,6 +100,7 @@ check "28.12: implementation on Max, Go over its pace, agy blocked, claude-api o
 check "30.12: implementation on Max, Go 0, agy blocked, claude-api 1.0, Max soft (0.4): claude-api reviews" '[ "$(OB=0 GPACE=0 AB=1 CS=1 APACE=1 rv claude opencode)" = claude-api ]'
 check "30.12: implementation on Max, Go 0, agy blocked, claude-api over its pace, Max free: Max reviews" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = claude ]'
 check "30.12: implementation on Max, Go 0, agy blocked, Max and claude-api closed: still not Go (the default becomes the Claude engine)" '[ "$(OB=0 GPACE=0 AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
+check "30.12: implementation on Max, Go BLOCKED with an unreadable pace, agy blocked, Max and claude-api closed: not Go (the block counts as 0 too)" '[ "$(OB=1 GPACE=unknown AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
 check "30.12: implementation on Max, Go with room (1): Go still reviews (another family first)" '[ "$(OB=0 GPACE=1 AB=1 APACE=1 rv claude opencode)" = opencode ]'
 [ "$failed" = 0 ] || { echo "FAILED"; exit 1; }
 echo "all ok"
