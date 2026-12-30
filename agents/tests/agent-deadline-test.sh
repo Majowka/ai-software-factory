@@ -26,9 +26,11 @@ run() { # <task> <limit> [deadline]
 }
 now() { date +%s; }
 
-run implement 10m && [ "$(cat "$w/limits")" = 600 ] || fail "no deadline: limit 10m, got $(cat "$w/limits")"
+# The free opencode path sets its own deadline and then passes what is left of it, so a second boundary gives 599
+full() { local l; l="$(cat "$w/limits")"; [ "$l" -le 600 ] && [ "$l" -ge 595 ]; }
+run implement 10m && full || fail "no deadline: limit 10m, got $(cat "$w/limits")"
 ok "no deadline: the task's own limit"
-run implement 10m $(( $(now) + 3600 )) && [ "$(cat "$w/limits")" = 600 ] || fail "far deadline: got $(cat "$w/limits")"
+run implement 10m $(( $(now) + 3600 )) && full || fail "far deadline: got $(cat "$w/limits")"
 ok "deadline after the limit: the task's own limit"
 run implement 3h $(( $(now) + 1200 ))
 l="$(cat "$w/limits")"; [ "$l" -le 1200 ] && [ "$l" -ge 1195 ] || fail "opencode near deadline: expected ~1200, got $l"
