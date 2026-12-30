@@ -901,6 +901,14 @@ mirror_digest() {
     scores="$(timeout 60 python3 "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" 2>"$STATE/scores-summary.err")" \
       || { echo "mirror: the scores section of the digest failed (rc $?): $(head -c 200 "$STATE/scores-summary.err" | tr '\n' ' ')" >&2; scores=""; }
   fi
+  # The no-change section: runs of the last 24 h that ended without a change, by class (no_change_summary.py, run log); same rules as the scores
+  nochg=""
+  if [ -n "${RUN_LOG_URL:-}" ] && [ -f "${NO_CHANGE_SUMMARY_SCRIPT:-/learner/no_change_summary.py}" ]; then
+    nochg="$(timeout 60 python3 "${NO_CHANGE_SUMMARY_SCRIPT:-/learner/no_change_summary.py}" 2>"$STATE/no-change-summary.err")" \
+      || { echo "mirror: the no-change section of the digest failed (rc $?): $(head -c 200 "$STATE/no-change-summary.err" | tr '\n' ' ')" >&2; nochg=""; }
+  fi
+  if [ -n "$nochg" ]; then scores="${scores:+$scores
+}$nochg"; fi
   if [ -n "$list" ] || [ -n "$scores" ]; then
     budget_take 3 || return 0
     # What the previous digest listed (its description): the tasks still open are marked, the ones gone are counted

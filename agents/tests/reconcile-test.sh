@@ -1449,6 +1449,16 @@ grep -q '^post repos/o/r/issues {' "$w/gh.log" && grep -q '### Błędy fabryki.*
 SCORES_URL=u SCORES_SUMMARY_SCRIPT="$w/ss.sh" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
 [ ! -s "$w/gh.log" ] && ok "digest: a failing scores script adds nothing" || bad "digest scores fail: $(cat "$w/gh.log")"
 rm -f "$STATE_DIR/digest.date"
+# The no-change section: runs without a change by class, also alone (nothing waits, no scores); a failing script leaves it out
+printf '%s\n' '### Runy bez zmian (ostatnie 24 h)' '' '| infra-rerun | 2 | 100% |' > "$w/nc.out"; printf 'print(open("%s").read(), end="")\n' "$w/nc.out" > "$w/nc.sh"
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+RUN_LOG_URL=u NO_CHANGE_SUMMARY_SCRIPT="$w/nc.sh" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
+grep -q '^post repos/o/r/issues {' "$w/gh.log" && grep -q 'Runy bez zmian' "$w/gh.log" \
+  && ok "digest: the no-change section is added and opens the digest when nothing waits" || bad "digest no-change: $(cat "$w/gh.log")"
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; printf 'raise SystemExit(1)\n' > "$w/nc.sh"
+RUN_LOG_URL=u NO_CHANGE_SUMMARY_SCRIPT="$w/nc.sh" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: a failing no-change script adds nothing" || bad "digest no-change fail: $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/digest.date"
 # A restarted container (empty /tmp): the day on the heartbeat Lease keeps it to one digest
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
 kapi() { echo "$1 $2" >> "$w/k8s.log"; jq -n --arg d "$(date -u +%F)" '{metadata: {annotations: {"ai-factory/digest-date": $d}}}' > "$3"; echo 200; }

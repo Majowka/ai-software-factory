@@ -589,6 +589,7 @@ spec:
               source /config/agent-commits.sh && agent_commits_unwind "$(cat /workspace/start-sha 2>/dev/null)"
               if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 echo "No changes generated"
+                mkdir -p /workspace/out && echo agent-no-diff > /workspace/out/no-change-class || true   # run log no_change_class
                 exit 1
               fi
 
@@ -779,6 +780,7 @@ spec:
                 && [ "$(git rev-list --count "origin/${BASE_BRANCH}..HEAD")" = 0 ]; then
                 echo "no file changes: no pull request; the summary goes on the issue"
                 ( source /config/run-note.sh && run_note no-change "agent made no file changes" ) || true
+                mkdir -p /workspace/out && echo publish-empty > /workspace/out/no-change-class || true   # run log no_change_class
                 if [ -s /workspace/out/summary.md ]; then
                   { echo "No pull request was opened: the agent made no file changes."; echo; cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
                   gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md || true
