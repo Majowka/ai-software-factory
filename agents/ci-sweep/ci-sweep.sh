@@ -165,16 +165,28 @@ refresh_stale_branch() {
 
 refresh_stale_branch_dry() { local d; d="$(gh_to api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
 
-# cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, one regex per line, the same
-# file as ci-failures.sh / empty_fix_rerun); empty when there is no file or the regex is invalid (an invalid list hides nothing)
-cancel_ok_regex() {
+# repo_regex PREFIX REPO: the regex list of a repository (<PREFIX>--<owner>--<repo>.txt in the config directory, one regex per line, # comments) joined with |;
+# empty when there is no file or the regex is invalid (an invalid list hides nothing)
+repo_regex() {
   local f ok
-  f="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+  f="${CI_CONFIG_DIR:-/config}/$1--$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
   [ -f "$f" ] || return 0
   ok="$(grep -vE '^[[:space:]]*(#|$)' "$f" | paste -sd'|' -)"
   [ -n "$ok" ] || return 0
   if [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then return 0; fi
   printf '%s' "$ok"
+}
+
+# cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, the same file as ci-failures.sh / empty_fix_rerun)
+cancel_ok_regex() { repo_regex ci-cancel-ok "$1"; }
+
+# draft_only_gates REPO CHECKS_JSON: succeeds when something failed and EVERY failed check is a draft gate of the repository (ci-draft-gates--<owner>--<repo>.txt:
+# checks that fail closed on a draft pull request by design, mm#10133). Without the file nothing is a draft gate, so a draft keeps its fix run.
+draft_only_gates() {
+  local rx
+  rx="$(repo_regex ci-draft-gates "$1")"; [ -n "$rx" ] || return 1
+  jq -e --arg rx "$rx" '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))] as $f
+    | ($f | length) > 0 and ($f | all((.name // "") | test($rx)))' <<<"$2" >/dev/null 2>&1
 }
 
 # rerun_pending COMMENTS_JSON SHA: the ci-fix run ended while the CI was still running (comment `<!-- factory:ci-rerun-pending SHA -->`, the failed jobs cannot be
@@ -358,6 +370,8 @@ stall_pr() {
     fi
     return 0
   fi
+  # a draft pull request whose only red checks are the draft gates is red by design (the sweep starts no fix run on it): not a stall
+  [ "$draft" = true ] && draft_only_gates "$repo" "$checks" && return 0
   # red CI that the factory has not answered
   min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES"; red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
   red_all="$(red_settled "$checks")"
@@ -527,6 +541,11 @@ sweep_repo() {
     jq -e --arg sha "$sha" '[.[] | select((.body // "") | contains("<!-- factory:ci-rerun-pending " + $sha + " -->"))] | length > 0' <<<"$comments" >/dev/null 2>&1 \
       && log "$repo#$n: pending marker of ${sha:0:7} is settled or not the bot's (SWEEP_BOT=${SWEEP_BOT}), the normal rules go on"
     [ -n "$red" ] || [ -n "$red_all" ] || continue
+    # A draft pull request whose failed checks are all draft gates (the repository fails closed on drafts: "Draft pull request: Tests run once this PR is no longer
+    # a draft", mm#10133, 2026-12-28 22:00: the fix run found nothing to fix and asked a person) waits for the end of the draft; a real failure on a draft still gets its run
+    if [ "$(jq -r '.draft // false' <<<"$pr")" = true ] && draft_only_gates "$repo" "$checks"; then
+      log "$repo#$n: draft pull request, the red CI of ${sha:0:7} is the draft gates only: no fix run until it is ready for review"; continue
+    fi
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
     [ -n "$red" ] || continue
