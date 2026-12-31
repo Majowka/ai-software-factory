@@ -206,4 +206,23 @@ PRL="[$(for k in 1 2 3 4 5 6 7; do printf '%s,' "$(cm "<!-- factory:ci-refresh $
 true 
 [ "$(ci_fix_attempts '[]')" = 0 ] && ok "attempts: no comments, no attempts" || fail "attempts: empty"
 ci_fix_attempts 'not json' >/dev/null && fail "attempts: unreadable JSON must fail" || ok "attempts: unreadable JSON is an error"
+
+# sentinels of the repository (same list as the draft gates): left out of the class decision only while an ordinary check is red (mm 24-31.12: 7 of 15 re-run-only agent runs)
+sd="$(mktemp -d)"; printf '%s\n' '# sentinels' '^CI / (Backend|Frontend)$' '^📊 Quality Gates$' > "$sd/ci-draft-gates--o--r.txt"
+printf '%s\n' "### test-frontend: failure (github-actions)" "npm error code ETIMEDOUT" "### CI / Frontend: failure (github-actions)" "sentinel: test-frontend failed" "### 📊 Quality Gates: failure (github-actions)" "sentinel" > "$w/sn.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_infra "$w/sn.md" && ok "sentinels: an infra job plus its cascading sentinels is infra" || fail "sentinel cascade"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$w/none" ci_report_infra "$w/sn.md" && fail "sentinels: without the list the sentinels decide (code)" || ok "sentinels: without the list the cascade goes to the agent as before"
+printf '%s\n' "### CI / Frontend: failure (github-actions)" "sentinel only" > "$w/sn2.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_infra "$w/sn2.md" && fail "sentinels: a red sentinel alone must go to the agent" || ok "sentinels: a red sentinel on its own goes to the agent"
+printf '%s\n' "### test-frontend: failure (github-actions)" "AssertionError: expected 3 got 4" "### CI / Frontend: failure (github-actions)" "sentinel" > "$w/sn3.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_infra "$w/sn3.md" && fail "sentinels: an ordinary code failure next to a sentinel" || ok "sentinels: an ordinary job with a code error next to a sentinel is code"
+scc() { printf 'report\n' > "$w/k.md"; printf "$1" > "$w/k.checks"; REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_cancelled "$w/k.md"; }
+scc 'cancelled\ttest-integration\nfailure\tCI / Backend\nfailure\t📊 Quality Gates\n' && ok "sentinels: a cancelled job plus its sentinels is cancelled-only" || fail "sentinel cancelled"
+scc 'failure\tCI / Backend\n' && fail "sentinels: a sentinel alone is not cancelled-only" || ok "sentinels: a sentinel alone is not cancelled-only"
+scc 'cancelled\ttest-integration\nfailure\tUnit\nfailure\tCI / Backend\n' && fail "sentinels: a real failure next to a cancelled job" || ok "sentinels: cancelled plus a real failure is not cancelled-only"
+printf 'cancelled\ttest-integration\nfailure\tCI / Backend\n' > "$w/k.checks"; printf 'report\n' > "$w/k.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$w/none" ci_report_cancelled "$w/k.md" && fail "sentinels: no list, a failure sentinel is a real failure" || ok "sentinels: without the list a failure sentinel is a real failure"
+# a backslash in the sentinel regex reaches awk unchanged (not as an escape sequence)
+printf '%s\n' "### test-frontend: failure (github-actions)" "npm error code ETIMEDOUT" "### CI v1.2 Frontend: failure (github-actions)" "sentinel" > "$w/sn4.md"
+REPO_FULL_NAME=o/r EMPTY_FIX_SENTINEL_RE='^CI v1\.2 Frontend$' ci_report_infra "$w/sn4.md" && ok "sentinels: a regex with a backslash is matched as written" || fail "sentinel backslash"
 echo "all empty-fix tests passed"

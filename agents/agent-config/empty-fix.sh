@@ -1,15 +1,36 @@
 # The log lines that mean "the infrastructure, not the code" (one extended regex, used by empty_fix_class and ci_report_infra)
 EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull|gzip: .*unexpected end of file|early EOF|RPC failed|exceeded the maximum execution time|operation was canceled|job was canceled|devcontainer.*timed out|failed to register layer|error pulling image|failed to pull image|Cannot connect to the Docker daemon'
+# ci_sentinel_regex REPO: the checks of the repository that only repeat what other jobs report (the fail-closed sentinels `CI / Backend`, `Quality Gates` ...: they turn red when a job
+# they wait for is red or was cancelled). The same list as the draft gates of ci-sweep (ci-draft-gates--<owner>--<repo>.txt, one regex per line); EMPTY_FIX_SENTINEL_RE overrides it.
+# Empty when there is no file or the regex is invalid. ci_report_infra / ci_report_cancelled leave such a check out of the decision, but only while at least one ordinary check is red:
+# a red sentinel on its own goes to the agent as before. Trade-off (one shared list on purpose): a real failure of a listed job (Artifacts, Release, Smoke, Detect Contract) is
+# not decisive while another job is red with an infra line; the re-run shows it again and then the agent gets it (mm 24-31.12: 7 of 15 ci-fix runs that only re-ran the jobs were started because of such a cascade).
+ci_sentinel_regex() {
+  local f ok
+  [ -z "${EMPTY_FIX_SENTINEL_RE+x}" ] || { printf '%s' "$EMPTY_FIX_SENTINEL_RE"; return 0; }
+  [ -n "${1:-}" ] || return 0
+  f="${CI_CONFIG_DIR:-/config}/ci-draft-gates--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+  [ -f "$f" ] || return 0
+  ok="$(grep -vE '^[[:space:]]*(#|$)' "$f" | paste -sd'|' -)"
+  [ -n "$ok" ] || return 0
+  if [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then return 0; fi
+  printf '%s' "$ok"
+}
 # ci_report_infra <ci-failures file>: exit 0 when the report is not empty and EVERY failed check in it looks like infrastructure
 # (startup_failure, a known problem of the repository CI, or an infrastructure line in its log); a commit status section or a
 # check that fails for any other reason is code. The pull request is then not touched by an agent: the jobs are run again.
 ci_report_infra() {
   [ -s "$1" ] || return 1
   grep -q '^### Commit statuses' "$1" && return 1
-  awk -v re="$EMPTY_FIX_INFRA_RE" '
+  local sent; sent="$(ci_sentinel_regex "${REPO_FULL_NAME:-}")"
+  # the sentinel regex goes through the environment: awk -v would interpret backslash escapes (`\.`) in it
+  EF_SENT="$sent" awk -v re="$EMPTY_FIX_INFRA_RE" '
+    BEGIN { sent = ENVIRON["EF_SENT"] }
     function flush() { if (n > 0 && !skip && !ok) bad = 1 }
-    # an aggregate gate ("Bridge Platform Gate: failure") only repeats the jobs it waits for: it does not decide the class
-    /^### / { flush(); if ($0 ~ /^### [^:]* Gate: / && $0 !~ /^### Maintainer Review/) { skip = 1; ok = 1; n_skip++; next } skip = 0; n++; ok = ($0 ~ /: startup_failure \(/); next }
+    # an aggregate gate ("Bridge Platform Gate: failure") only repeats the jobs it waits for: it does not decide the class; so does a sentinel of the repository
+    # (ci_sentinel_regex), which only counts for the decision when no ordinary check is red (n stays 0: not infra, the agent decides)
+    /^### / { flush(); nm = substr($0, 5); sub(/: [a-z_]+ \(.*$/, "", nm)
+      if (($0 ~ /^### [^:]* Gate: / && $0 !~ /^### Maintainer Review/) || (sent != "" && nm ~ sent)) { skip = 1; ok = 1; n_skip++; next } skip = 0; n++; ok = ($0 ~ /: startup_failure \(/); next }
     n > 0 && (/Known problem of the repository CI/ || tolower($0) ~ tolower(re)) { ok = 1 }
     END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
 }
@@ -19,8 +40,10 @@ ci_report_infra() {
 ci_report_cancelled() {
   local c="${1%.md}.checks"
   [ -s "$1" ] && [ -s "$c" ] || return 1
-  awk -F'\t' '$1 == "status" { bad = 1; next }
+  local sent; sent="$(ci_sentinel_regex "${REPO_FULL_NAME:-}")"
+  EF_SENT="$sent" awk -F'\t' 'BEGIN { sent = ENVIRON["EF_SENT"] } $1 == "status" { bad = 1; next }
        $2 ~ / Gate$/ && $2 !~ /^Maintainer Review/ { next }
+       sent != "" && $2 ~ sent { next }
        { n++; if ($1 != "cancelled") bad = 1 }
        END { exit (n > 0 && !bad) ? 0 : 1 }' "$c"
 }
