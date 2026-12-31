@@ -344,7 +344,8 @@ llm_work_day_usd() {
   local out code v
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || return 1
   out="$(mktemp)"
-  code="$(_llm_curl GET "$out" 10 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend")"
+  code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
+    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
   [ "$code" = 200 ] || { rm -f "$out"; return 1; }
   v="$(jq -r --arg d "ai-factory/work-day-$(date -u +%F)" '.metadata.annotations[$d] // empty' "$out" 2>/dev/null)"
   rm -f "$out"
