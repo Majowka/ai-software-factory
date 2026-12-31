@@ -1009,7 +1009,17 @@ claude_api_ready() {
 # The engine:claude-api label and the router keep claude_api_ready / their own block read.
 # claude_api_task_ok: CLAUDE_API_TASKS (routing.env, e.g. "REVIEW CI_FIX"; commas allowed) lists the tasks that may run on claude-api; empty = all. The credit is the plan's
 # 100 USD per billing cycle: Max first, claude-api a reserve for the review and the automatic ci-fix (2026-12-26). Every fallback and the router ask this through claude_api_open.
-claude_api_task_ok() { local l; l="$(pick CLAUDE_API_TASKS '')"; l="${l//,/ }"; [ -z "${l// /}" ] || [[ " $l " == *" ${task} "* ]]; }
+# claude_api_work_active: the temporary work lane (routing.env CLAUDE_API_WORK=on until CLAUDE_API_WORK_UNTIL): plan, implement and fix may run on claude-api, on Haiku only.
+# The daily ceiling is the dispatcher's (it starts no run above it); a run already started is not stopped by it, and its end gets 2 h of grace after UNTIL.
+claude_api_work_active() {
+  local u e
+  [ "$(pick CLAUDE_API_WORK off)" = on ] || return 1
+  u="$(pick CLAUDE_API_WORK_UNTIL '')"; [ -n "$u" ] || return 1
+  e="$(date -u -d "$u" +%s 2>/dev/null)" || return 1
+  [ "$(date +%s)" -lt $(( e + 7200 )) ]
+}
+claude_api_work_task() { case "$task" in PLAN|IMPLEMENT|FIX) return 0 ;; *) return 1 ;; esac; }
+claude_api_task_ok() { local l; l="$(pick CLAUDE_API_TASKS '')"; l="${l//,/ }"; [ -z "${l// /}" ] || [[ " $l " == *" ${task} "* ]] || { claude_api_work_task && claude_api_work_active; }; }
 claude_api_open() { claude_api_ready && claude_api_task_ok && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
   local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
@@ -1039,6 +1049,8 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=soft; case "$task" in PLAN) lsp_read_gate=1 ;; esac; else lsp_read_gate=""; fi
   if [ "$api_mode" = api ]; then
     model="${fc_model_claude:-$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")}"
+    # the work lane (plan / implement / fix on claude-api while the other engines are used up): Haiku only, whatever the model of the task would be
+    if claude_api_work_task && claude_api_work_active; then model=haiku; fi
   else
     model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
   fi
@@ -1472,6 +1484,10 @@ router_pick() {
     parts="${parts:+${parts} }${e}=${score}"
     if awk -v x="$score" -v y="$bestscore" 'BEGIN{exit !(x > y)}'; then best="$e"; bestscore="$score"; fi
   done
+  # The work lane (CLAUDE_API_WORK): plan, implement and fix take claude-api (Haiku) only when no other engine scores above 0, never in a tie with Max or Go
+  if { [ -z "$best" ] || ! awk -v x="$bestscore" 'BEGIN{exit !(x > 0)}'; } && claude_api_work_task && claude_api_work_active && claude_api_open; then
+    best=claude-api; bestscore=1; parts="${parts:+${parts} }work-lane=claude-api"
+  fi
   [ -n "$best" ] && awk -v x="$bestscore" 'BEGIN{exit !(x > 0)}' || return 1
   route_reason="${best} ($( [ "$crit" = 1 ] && echo critical || echo not-critical ); ${parts})"
   engine_routed="$best"

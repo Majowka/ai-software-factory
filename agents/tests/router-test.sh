@@ -95,7 +95,7 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
   ( source "$w/h.sh"
     claude_api_ready() { [ -n "${ANTHROPIC_API_KEY:-}" ]; }
     source "$w/router.sh"
-    eval "$(awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm_agent_run")"
+    eval "$(awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print } /^claude_api_work_task\(\) \{/ { print } /^claude_api_work_active\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "$cm_agent_run")"
     llm_block_until() { case "$1:$CB" in claude:hard|claude-soft:hard) echo 9999999999 ;; opencode:*) echo 9999999999 ;; *) echo 0 ;; esac; }
     eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"
     llm_pace_score() { [ "${CA_PACE:-1}" = unread ] && return 1; echo "${CA_PACE:-1}"; }; claude_api_budget_spent() { return 1; }
@@ -129,6 +129,21 @@ r="$(ca FIX hard)"; check "reserve: Max blocked: a fix round of verify-build may
 r="$(ca TRIAGE hard)"; check "reserve: Max blocked: triage never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
 r="$(CLAUDE_MODEL=haiku ca CI_FIX hard)"; check "pace: ci-fix (Haiku), Max and OpenCode blocked, claude-api under its pace: claude-api (a tie goes before agy)" '[[ "$r" == "claude-api "* ]]'
 r="$(CLAUDE_MODEL=haiku CA_PACE=0 ca CI_FIX hard)"; check "pace: ci-fix, Max and OpenCode blocked, claude-api over its pace: agy" '[[ "$r" == "agy "* ]]'
+# The work lane (CLAUDE_API_WORK=on until CLAUDE_API_WORK_UNTIL): plan, implement and fix may use claude-api (Haiku forced in run_claude), triage never; off / expired = as before
+fut="$(date -u -d '+2 hours' +%FT%TZ)"; past="$(date -u -d '-3 hours' +%FT%TZ)"
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca PLAN hard)"; check "work lane on: Max blocked, the plan may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca IMPLEMENT hard)"; check "work lane on: Max blocked, the implementation may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca TRIAGE hard)"; check "work lane on: triage still never on claude-api (closed)" '[[ "$r" == *" closed" ]]'
+r="$(AGY_5H=0.05 CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca PLAN hard)"; check "work lane on: Max, OpenCode blocked, agy under its reserve: the plan is routed to claude-api (the lane takes it when nothing else scores)" '[[ "$r" == "claude-api "* ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca FIX none)"; check "work lane on, Max open: fix on Sonnet goes to Max, not to claude-api (a tie never goes to the work lane)" '[[ "$r" == "claude "* ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca PLAN none)"; check "work lane on, Max open: the plan goes to Max, never to claude-api in a tie" '[[ "$r" == "claude "* ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$past" ca PLAN hard)"; check "work lane on but UNTIL 3 h ago (2 h of grace over): the plan is closed again" '[[ "$r" == *" closed" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$(date -u -d '-1 hour' +%FT%TZ)" ca PLAN hard)"; check "work lane: a run that started before UNTIL may end within the 2 h of grace (open)" '[[ "$r" == *" open" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="" ca PLAN hard)"; check "work lane on without an end: closed (fail closed)" '[[ "$r" == *" closed" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="not-a-date" ca PLAN hard)"; check "work lane on with an unreadable end: closed" '[[ "$r" == *" closed" ]]'
+r="$(CLAUDE_API_WORK=off CLAUDE_API_WORK_UNTIL="$fut" ca PLAN hard)"; check "work lane off: the plan stays closed whatever UNTIL says" '[[ "$r" == *" closed" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca REVIEW hard)"; check "work lane on: the review is unaffected (open)" '[[ "$r" == *" open" ]]'
+r="$(CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="$fut" ca PLAN hard)"; check "work lane on: Max and OpenCode blocked, agy usable: agy takes the plan (claude-api only when nothing else scores)" '[[ "$r" == "agy "* ]]'
 check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
 rem_agy() {
   ( source "$w/h.sh"; source "$w/router.sh"

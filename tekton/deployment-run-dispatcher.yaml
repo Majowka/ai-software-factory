@@ -663,8 +663,24 @@ spec:
               # A waiting review run of mode observe (a push, trigger pr-auto-review) is low priority: it waits for the debounce (REVIEW_DEBOUNCE_SECONDS since its
               # creation; a newer push replaces it meanwhile) and while no engine can take it ($llm_cap 0: the default engine
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
+              # The work lane of claude-api (routing.env CLAUDE_API_WORK, off by default): in the api_only round the runs of plan / implement / fix (the three pipelines
+              # below) start too while CLAUDE_API_WORK_UNTIL is ahead and the plan / implement / fix spend of today (Lease claude-api-spend, ai-factory/work-day-<date>,
+              # written by claude-api-budget) is under CLAUDE_API_WORK_DAY_USD. An unreadable counter or an unreadable end = the lane is shut (fail closed).
+              api_work=0
+              if [ "$api_only" = 1 ] && grep -qE '^CLAUDE_API_WORK=on[[:space:]]*$' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null; then
+                aw_until="$(sed -n 's/^CLAUDE_API_WORK_UNTIL=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                aw_cap="$(sed -n 's/^CLAUDE_API_WORK_DAY_USD=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                aw_end="$([ -z "$aw_until" ] || date -u -d "$aw_until" +%s 2>/dev/null || true)"
+                aw_spent="$([ "${sp_code:-}" = 200 ] && jq -r --arg d "ai-factory/work-day-$(date -u +%F)" '.metadata.annotations[$d] // "0"' /tmp/claude-api-spend.json 2>/dev/null || true)"
+                if [[ "$aw_end" =~ ^[0-9]+$ ]] && [[ "$aw_cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$aw_spent" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "$(date +%s)" -lt "$aw_end" ] \
+                  && awk -v s="$aw_spent" -v c="$aw_cap" 'BEGIN{exit !(s < c)}'; then
+                  api_work=1
+                else
+                  echo "claude-api work lane: shut (until=${aw_until:-unset} spent today=${aw_spent:-unreadable} ceiling=${aw_cap:-unset} USD)"
+                fi
+              fi
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --argjson apionly "$api_only" --argjson apirev "$api_rev" --argjson apicifix "$api_cifix" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --argjson apionly "$api_only" --argjson apirev "$api_rev" --argjson apicifix "$api_cifix" --argjson apiwork "$api_work" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
                 --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
@@ -687,7 +703,8 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain, and never early while only OpenCode free is usable, except an automatic ci-fix run (pr-ci-fix-*, no plan step, free takes it, the key is unique so it never folds; without that, 2026-12-23, every engine used up, the resumes of fix runs waited 2 days for the agy reset while free was open; the others: a limit resume already ran through free, 2026-12-20: 101 s on a plan free cannot take) (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))))
-                    | select($apionly == 0 or (.review != null and $apirev == 1) or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")) and $apicifix == 1))
+                    | select($apionly == 0 or (.review != null and $apirev == 1) or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")) and $apicifix == 1)
+                      or ($apiwork == 1 and (.pipe == "pr-comment-agent" or .pipe == "issue-agent" or .pipe == "issue-comment-agent")))
                     | select($freeonly == 0 or (.review == null and ((.pipe == "pr-comment-agent"
                         and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free))
                       or (($planskip == "on") and (.pipe == "issue-agent" or .pipe == "issue-comment-agent")

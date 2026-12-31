@@ -296,6 +296,34 @@ started pr-ci-fix-abc && started pr-review-agent-run-rev && ! started issue-agen
   && ok "claude-api reserve: the review and the automatic ci-fix start, the implementation and the person's fix wait" || bad "claude-api reserve ci-fix: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude agy-gemini; dispatch
 started issue-agent-run-code && ok "claude-api, agy usable (Gemini pool closed only: agy is not blocked): no api_only restriction, the agent routes to agy" || bad "agy usable: $(grep -E 'LLM|started' "$D/out.log")"
+# The work lane (CLAUDE_API_WORK=on, 2026-12-31): the same reserve round, but plan / implement / fix runs of the three agent pipelines start too, within the daily ceiling
+# of ai-factory/work-day-<date> (claude-api-budget), and only until CLAUDE_API_WORK_UNTIL. Off, ended, over the ceiling or an unreadable counter: as the reserve above.
+cp "$D/routing.env" "$D/routing.env.prod"
+work_lane() { # <on|off> <until offset seconds|-> <work spent usd|-> : routing.env and the spend Lease for the work lane
+  cp "$D/routing.env.prod" "$D/routing.env"
+  printf 'CLAUDE_API_WORK=%s\nCLAUDE_API_WORK_UNTIL="%s"\nCLAUDE_API_WORK_DAY_USD=3\n' "$1" "$([ "$2" = - ] || now_iso "$2")" >> "$D/routing.env"
+  if [ "$3" = - ]; then rm -f "$D/leases/claude-api-spend.json"
+  else jq -n --arg d "ai-factory/work-day-$(date -u +%F)" --arg v "$3" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30", ($d): $v}}, spec: {}}' > "$D/leases/claude-api-spend.json"; fi
+}
+set_blocks opencode claude agy-gemini agy-claude
+work_lane on 7200 1.5; dispatch
+started pr-review-agent-run-rev && started issue-agent-run-code && started pr-comment-agent-run-fix \
+  && ok "work lane on, 1.5 of 3 USD spent today: the review, the issue run and the person's fix start (claude-api)" || bad "work lane open: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 3.0; dispatch
+started pr-review-agent-run-rev && ! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane at its ceiling (3.0 of 3 USD): the review goes on, the plan / implement / fix runs wait, the log says why" || bad "work lane at ceiling: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 -; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane, no spend Lease (counter unreadable): shut (fail closed)" || bad "work lane without a counter: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on -60 0; dispatch
+! started issue-agent-run-code && grep -q "work lane: shut" "$D/out.log" && ok "work lane after CLAUDE_API_WORK_UNTIL: shut by itself" || bad "work lane ended: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on - 0; dispatch
+! started issue-agent-run-code && ok "work lane on without CLAUDE_API_WORK_UNTIL: shut" || bad "work lane without an end: $(grep -E 'started|work lane' "$D/out.log")"
+work_lane off 7200 0; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && ok "work lane off (the default): the reserve rule as before" || bad "work lane off: $(grep -E 'started' "$D/out.log")"
+set_blocks opencode claude agy-gemini; work_lane on 7200 1.5; dispatch
+started issue-agent-run-code && ok "work lane on, agy usable: no api_only round, the agent routes to agy as before" || bad "work lane, agy usable: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/routing.env.prod" "$D/routing.env"; rm -f "$D/leases/claude-api-spend.json"
 cp "$D/runs.reserve.json" "$D/runs.json"
 
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
