@@ -122,6 +122,10 @@ printf 'VERDICT: ok\n\nRequested points:\n- [x] a: f.py:3\n- [ ] radio check: no
 printf 'VERDICT: ok\n\nRequested points:\n- [x] a: f.py:3\n' > "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: met requested points give no gap"
 plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
+# a requested point that starts with a digit is not a criterion number: a plan's "Not testable" criterion 3 cannot hide it
+printf '### Acceptance criteria\n3. x \xe2\x80\x94 Not testable: y\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nRequested points:\n- [ ] 3 retries: missing\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "?" ] || fail "criteria_gap: an unchecked requested point starting with a digit must stay a gap (got '$(criteria_gap)')"
 # a criterion that the plan marks "Not testable" is no gap (it cannot be checked by the factory); the others still are
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [ ] 2. b\n- [ ] 4. d\n' > "$out_dir/self-review.md"
 printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x80\x94 Test: t\n2. b \xe2\x80\x94 Test: t\n4. d \xe2\x80\x94 Not testable: measured after merge\n' > "$plan_fixture"
