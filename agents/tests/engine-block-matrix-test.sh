@@ -160,6 +160,19 @@ set_blocks opencode claude claude-api; expired_lease agy 120; dispatch
 # the free route (fix runs of the free repositories, its own slots) is another working engine: it is not held
 [ "$(grep " started " "$D/out.log" | grep -vc 'via OpenCode Free egress')" = 1 ] && grep -q "agy unconfirmed .*: one probe run" "$D/out.log" && ! grep -q "fall back to claude-api" "$D/out.log" \
   && ok "half-open: agy block ran out 2 min ago, claude-api blocked: one probe run of any kind" || bad "half-open, no claude-api: $(grep -E 'LLM|started' "$D/out.log")"
+# 2026-12-31 10:37Z: SIX waiting `@ai fix` runs (six PRs), the agy block ran out, claude-api and the others used up: exactly ONE run starts (the probe of agy), the
+# other five wait; the free route (fix runs of the free repositories on OpenCode Free) is another engine and is not counted
+cp "$D/runs.json" "$D/runs.four.json"
+{ for i in 1 2 3 4 5 6; do run "pr-comment-agent-run-fx$i" "$FREE_REPO" "7$i"; done; } | jq -s '{items: ., metadata: {}}' > "$D/runs.json"
+set_blocks opencode claude claude-api; expired_lease agy 30; dispatch
+[ "$(n_started)" = 1 ] && grep -q "agy unconfirmed 3[0-9]s after its block expired: one probe run" "$D/out.log" \
+  && ok "half-open: six waiting fix runs of a free repository, agy block ran out 30 s ago: exactly one starts (it was six on 2026-12-31 in observe)" \
+  || bad "six fix runs after the end of the agy block: $(n_started) started: $(grep -E 'LLM|started' "$D/out.log")"
+# the probe is running 3 min (confirmed): the others may start within agy's slots
+jq '.items |= map(if .metadata.name == "pr-comment-agent-run-fx1" then (.spec.status = null | .metadata.annotations = {"ai-factory/half-open-probe": "agy"} | .status = {startTime: (now - 180 | todate)}) else . end)' "$D/runs.json" > "$D/x.json" && mv "$D/x.json" "$D/runs.json"
+expired_lease agy 300; dispatch
+! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the probe of agy has run 3 min: agy is confirmed, the others are not held by half-open" || bad "six fix runs, confirmed probe: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
+cp "$D/runs.four.json" "$D/runs.json"
 expired_lease agy 2400; dispatch
 [ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the window (1800 s) is over: agy takes its normal slots (the queue is never held longer)" || bad "half-open window over: $(grep -E 'LLM|started' "$D/out.log")"
 # still unconfirmed after 12 minutes (no run since the block ran out); confirmed once a run that started after it ran out is still active after 120 s
@@ -213,7 +226,7 @@ ho_mode observe
 set_blocks opencode claude; dispatch; base_n="$(n_started)"
 expired_lease agy 120; dispatch
 [ "$(n_started)" = "$base_n" ] && grep -q "engine-state half-open (observe, would hold): agy unconfirmed" "$D/out.log" \
-  && ok "half-open observe (the default): the same runs start, the log says what enforce would hold" || bad "half-open observe: $base_n vs $(n_started): $(grep -E 'LLM|half-open|started' "$D/out.log")"
+  && ok "half-open observe: the same runs start, the log says what enforce would hold" || bad "half-open observe: $base_n vs $(n_started): $(grep -E 'LLM|half-open|started' "$D/out.log")"
 ho_mode off; dispatch
 [ "$(n_started)" = "$base_n" ] && ! grep -q "half-open" "$D/out.log" && ok "half-open off: no log, no hold" || bad "half-open off: $(grep -E 'half-open' "$D/out.log")"
 ho_mode observe
