@@ -300,7 +300,7 @@ started issue-agent-run-code && ok "claude-api, agy usable (Gemini pool closed o
 # of ai-factory/work-day-<date> (claude-api-budget), and only until CLAUDE_API_WORK_UNTIL. Off, ended, over the ceiling or an unreadable counter: as the reserve above.
 cp "$D/routing.env" "$D/routing.env.prod"
 work_lane() { # <on|off> <until offset seconds|-> <work spent usd|-> : routing.env and the spend Lease for the work lane
-  cp "$D/routing.env.prod" "$D/routing.env"
+  grep -v '^CLAUDE_API_WORK' "$D/routing.env.prod" > "$D/routing.env"
   printf 'CLAUDE_API_WORK=%s\nCLAUDE_API_WORK_UNTIL="%s"\nCLAUDE_API_WORK_DAY_USD=3\n' "$1" "$([ "$2" = - ] || now_iso "$2")" >> "$D/routing.env"
   if [ "$3" = - ]; then rm -f "$D/leases/claude-api-spend.json"
   elif [ "$3" = none ]; then jq -n '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30"}}, spec: {}}' > "$D/leases/claude-api-spend.json"
