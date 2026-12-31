@@ -151,20 +151,29 @@ resume_runs() {
       [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> ${RS_DIR}/resumed.txt
       continue
     fi
-    # An automatic review (mode observe) is not in runs.jsonl, so a newer run of the same PR cannot supersede its resume there: the pull request
-    # must still be open at the head named in the run (...-<head 12>[-resume<n>]) when the resume is created, else a newer review would be cancelled
-    # by an old one (the dispatcher keeps the newest). State unknown: not now, maybe later.
-    if jq -e '(.spec.params // []) | any(.name == "mode" and .value == "observe")' ${RS_DIR}/orig.json >/dev/null 2>&1; then
-      orepo="$(jq -r '[.spec.params[]? | select(.name == "repo-full-name") | .value] | first // ""' ${RS_DIR}/orig.json)"
-      onum="$(jq -r '[.spec.params[]? | select(.name == "pr-number") | .value] | first // ""' ${RS_DIR}/orig.json)"
-      ohead="${run%%-resume[0-9]*}"; ohead="${ohead##*-}"
+    # A resume of a run about a pull request starts only when there is still something to do: the pull request is open and, for the
+    # runs that name a commit, still at that commit. A run that waited for a limit or an engine often outlives its pull request
+    # (merged by a person, fixed by a newer run: mm#10250, #10269, #10270, infrastructure#2539, 2026-12-31). Before this check only an
+    # automatic review (mode observe, not in runs.jsonl, so a newer run cannot supersede it) was checked, at the commit in its name.
+    # The commit: a conflict run (annotation ai-factory/conflict-head), a ci-fix run (param head-sha) or the review (...-<head 12>).
+    # State unknown: not now, maybe later. Closed / moved on: no resume, and no model.
+    orepo="$(jq -r '[.spec.params[]? | select(.name == "repo-full-name") | .value] | first // ""' ${RS_DIR}/orig.json)"
+    onum="$(jq -r '[.spec.params[]? | select(.name == "pr-number") | .value] | first // ""' ${RS_DIR}/orig.json)"
+    if [ -n "$orepo" ] && [ -n "$onum" ]; then
+      ohead=""
+      if jq -e '(.spec.params // []) | any(.name == "mode" and .value == "observe")' ${RS_DIR}/orig.json >/dev/null 2>&1; then
+        ohead="${run%%-resume[0-9]*}"; ohead="${ohead##*-}"
+      else
+        ohead="$(jq -r '(.metadata.annotations["ai-factory/conflict-head"] // ([.spec.params[]? | select(.name == "head-sha") | .value] | first) // "")' ${RS_DIR}/orig.json)"
+      fi
       gcode="$(gapi_get "repos/${orepo}/pulls/${onum}" "" ${RS_DIR}/opr.json ${RS_DIR}/opr.hdr)"
       if [ "$gcode" != 200 ]; then
         echo "$(date -u +%FT%TZ) not resuming ${run} now: the pull request ${orepo}#${onum} could not be read (HTTP ${gcode})"
         [ -z "$took" ] || task_resume_give "$task" "$new"; continue
       fi
-      if [ "$(jq -r '.state' ${RS_DIR}/opr.json)" != open ] || [ "$(jq -r '.head.sha[0:12]' ${RS_DIR}/opr.json)" != "$ohead" ]; then
-        echo "$(date -u +%FT%TZ) not resuming ${run}: ${orepo}#${onum} is closed or no longer at the reviewed commit ${ohead}"
+      if [ "$(jq -r '.state' ${RS_DIR}/opr.json)" != open ] \
+         || { [ -n "$ohead" ] && [[ "$(jq -r '.head.sha' ${RS_DIR}/opr.json)" != "$ohead"* ]]; }; then
+        echo "$(date -u +%FT%TZ) not resuming ${run}: ${orepo}#${onum} is closed or no longer at the commit ${ohead:-?} of the run"
         [ -z "$took" ] || task_resume_give "$task" "$new"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
       fi
     fi

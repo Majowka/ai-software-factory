@@ -151,7 +151,12 @@ awk '/REVIEW_MODE" = observe/{o=NR} /pod-start\|evicted\|image-pull\|network/{k=
 grep -q 'authorize failed: no failure comment, no resume' "$rf" || fail "report-failure: a failed authorize must be skipped inside the task (the pipeline no longer has the when)"
 awk '/- name: report-failure/{f=1} f&&/tasks.authorize.status/{print "bad"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q bad && fail "report-failure of pr-review-agent must also run when authorize failed (observe: pod start of authorize)"
 grep -q "echo '{}' > \"\$(results.resume.path)\"; else printf" "$rf" || fail "report-failure: the result of an observed review stays {} until its checks pass"
-grep -q 'is closed or no longer at the reviewed commit' "$(dirname "$0")/../reconcile/resume.sh" || fail "resume.sh must recheck the head of an observed review when it creates the resume"
+rs="$(dirname "$0")/../reconcile/resume.sh"
+grep -q 'is closed or no longer at the commit' "$rs" || fail "resume.sh must recheck the head of an observed review when it creates the resume"
+# every resume of a run about a pull request (not only the observed review) must see the PR open and at the commit of the run
+# (mm#10250/#10269/#10270, infrastructure#2539: resumes and conflict runs worked on merged or already fixed PRs)
+grep -q 'ai-factory/conflict-head' "$rs" && grep -q 'name == "head-sha"' "$rs" || fail "resume.sh must recheck the commit of a conflict / ci-fix run before it creates the resume"
+awk '/name == "pr-number"/{p=NR} /api POST "\$\{runs_path\}"/{c=NR} END{exit !(p && c && p < c)}' "$rs" || fail "resume.sh: the pull request state is read before the resume is created"
 [ "$(run_head12 pr-review-agent-obs-1471545507-847-e3ad70d6bf08)" = e3ad70d6bf08 ] || fail "run_head12"
 [ "$(run_head12 pr-review-agent-obs-1471545507-847-e3ad70d6bf08-resume1)" = e3ad70d6bf08 ] || fail "run_head12 of a resume"
 [ -z "$(run_head12 pr-review-agent-run-abc)" ] || fail "run_head12 of a non-review name"
