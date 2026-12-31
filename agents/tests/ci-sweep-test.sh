@@ -573,4 +573,101 @@ rm -f "$si/write"; gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$s
 STALL_COMPLETE=true; stall_issue 2>/dev/null; grep -q -- '-X POST' "$si/write" && ! grep -q -- 'issues/9' "$si/write" && ok "stall issue: a foreign issue with our marker is not rewritten, a new one is created" || bad "stall issue foreign: $(cat "$si/write" 2>&1)"
 unset -f gh; rm -rf "$si"
 
+# rereview_stale_head: a green factory PR whose head was never reviewed gets a review, a merge of the base alone does not (mm#10187)
+RR_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; RR_OLD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+RR_PR='{"n":10187,"sha":"'$RR_SHA'","branch":"issue-5-x","base":"develop","author":"klaudiuszai[bot]","labels":[],"draft":false}'
+RR_GREEN='{"check_runs":[{"name":"c","status":"completed","conclusion":"success","completed_at":"2026-12-30T10:00:00Z"}]}'
+RR_NOW="$(date -d 2026-12-30T11:00:00Z +%s)"
+RR_REVIEWS='[{"user":{"login":"klaudiuszai[bot]"},"commit_id":"'$RR_OLD'","submitted_at":"2026-12-30T08:00:00Z"}]'
+# files of the old commit and of the head: SAME_CHANGE=1 -> same patch (only line numbers of @@ differ), 0 -> the code changed
+gh() {
+  case "$*" in
+    *"/reviews"*) echo "$RR_REVIEWS" ;;
+    *"pulls/10187 "*) echo "$RR_BODY" ;;
+    *"/compare/"*) [ "${RR_COMPARE_FAIL:-0}" = 1 ] && return 1 ;;&
+    *"compare/develop...$RR_OLD"*) echo '{"files":[{"filename":"a.py","patch":"@@ -1,2 +1,3 @@\n x\n+y"}]}' ;;
+    *"compare/develop...$RR_SHA"*) if [ "$SAME_CHANGE" = 1 ]; then echo '{"files":[{"filename":"a.py","patch":"@@ -10,2 +10,3 @@\n x\n+y"}]}'; else echo '{"files":[{"filename":"a.py","patch":"@@ -1,2 +1,4 @@\n x\n+y\n+z"}]}'; fi ;;
+  esac
+}
+RR_BODY='_Opened by the AI factory. Agents: ci-fix claude, implement claude, plan claude._'
+rereview_send() { echo "$1 $2 $3 $(tr '\n' ' ' <<<"$4")" >> "$RR_LOG"; [ "${RR_SEND_FAIL:-0}" != 1 ]; }
+RR_LOG="$(mktemp)"
+SAME_CHANGE=1; REREVIEW_DONE=0; : > "$RR_LOG"
+out="$(rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" 2>&1)"
+{ [ ! -s "$RR_LOG" ] && grep -q "only the base merged in" <<<"$out"; } && ok "rereview: a merge of develop alone (same own change) starts no review" || bad "rereview same change: $out $(cat "$RR_LOG")"
+SAME_CHANGE=0; REREVIEW_DONE=0; : > "$RR_LOG"
+rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+[ "$(cat "$RR_LOG")" = "R 10187 $RR_SHA ci-fix claude implement claude plan claude " ] && ok "rereview: new code without a review of the head requests it" || bad "rereview changed code: $(cat "$RR_LOG")"
+REREVIEW_DONE=0; : > "$RR_LOG"; RR_REVIEWS='[]'
+rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+[ -s "$RR_LOG" ] && ok "rereview: a pull request that was never reviewed gets one" || bad "rereview never reviewed"
+RR_REVIEWS='[{"user":{"login":"klaudiuszai[bot]"},"commit_id":"'$RR_SHA'","submitted_at":"2026-12-30T10:30:00Z"}]'; REREVIEW_DONE=0; : > "$RR_LOG"
+rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+[ ! -s "$RR_LOG" ] && ok "rereview: a head that has its review is left alone" || bad "rereview reviewed head"
+RR_REVIEWS='[]'; REREVIEW_DONE=0; : > "$RR_LOG"
+rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$(date -d 2026-12-30T10:05:00Z +%s)" >/dev/null 2>&1
+[ ! -s "$RR_LOG" ] && ok "rereview: green for 5 min only: the normal path still has its chance" || bad "rereview too early"
+rereview_stale_head R "$RR_PR" '{"check_runs":[{"name":"c","status":"completed","conclusion":"failure","completed_at":"2026-12-30T10:00:00Z"}]}' '[]' "$RR_NOW" >/dev/null 2>&1
+[ ! -s "$RR_LOG" ] && ok "rereview: red CI: no review" || bad "rereview red"
+rereview_stale_head R "$(jq -c '.draft = true' <<<"$RR_PR")" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+rereview_stale_head R "$(jq -c '.labels = ["ai:needs-human"]' <<<"$RR_PR")" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+rereview_stale_head R "$(jq -c '.branch = "feature/x"' <<<"$RR_PR")" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+[ ! -s "$RR_LOG" ] && ok "rereview: draft, needs-human and non-factory branches are skipped" || bad "rereview skips"
+REREVIEW_DONE=0; DRY_RUN=true; out="$(rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" 2>&1)"; DRY_RUN=false
+{ [ ! -s "$RR_LOG" ] && grep -q "would request the review" <<<"$out"; } && ok "rereview: DRY_RUN only logs" || bad "rereview dry run: $out"
+REREVIEW_DONE=2; rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+[ ! -s "$RR_LOG" ] && ok "rereview: REREVIEW_MAX per tick" || bad "rereview max"
+# the diff cannot be read (compare refused): never "the same change" (two empty inputs must not match), no request this tick
+RR_REVIEWS='[{"user":{"login":"klaudiuszai[bot]"},"commit_id":"'$RR_OLD'","submitted_at":"2026-12-30T08:00:00Z"}]'; REREVIEW_DONE=0; : > "$RR_LOG"
+RR_COMPARE_FAIL=1
+out="$(rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" 2>&1)"
+{ [ ! -s "$RR_LOG" ] && grep -q "cannot be read" <<<"$out"; } && ok "rereview: an unreadable diff starts no review and is not 'the same change'" || bad "rereview unreadable diff: $out"
+RR_COMPARE_FAIL=0
+# the pull request names no implementing engine: no request (the reviewer could be the author's own family)
+RR_BODY='no agents line'; SAME_CHANGE=0; REREVIEW_DONE=0; : > "$RR_LOG"
+out="$(rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" 2>&1)"
+{ [ ! -s "$RR_LOG" ] && grep -q "names no implementing engine" <<<"$out"; } && ok "rereview: no engines in the body: no request" || bad "rereview no engines: $out"
+RR_BODY='_Opened by the AI factory. Agents: ci-fix claude, implement claude, plan claude._'
+# a request the event listener did not take does not use up the quota of the tick (REREVIEW_MAX)
+REREVIEW_DONE=0; REREVIEW_TRIES=0; : > "$RR_LOG"; RR_SEND_FAIL=1
+rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1; rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1; rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$RR_NOW" >/dev/null 2>&1
+[ "$REREVIEW_DONE" = 0 ] && [ "$(wc -l < "$RR_LOG")" = 3 ] && ok "rereview: failed requests are not counted as sent (3 tries, 0 done)" || bad "rereview failed count: done=$REREVIEW_DONE $(wc -l < "$RR_LOG")"
+RR_SEND_FAIL=0; REREVIEW_TRIES=0
+# mm#10240: head 90df9c4 (merge of develop 01:46Z), green CI 02:28Z, no review of the head; the last review was of an older commit with other code
+RR_SHA=90df9c4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; RR_PR='{"n":10187,"sha":"'$RR_SHA'","branch":"issue-9-x","base":"develop","author":"klaudiuszai[bot]","labels":[],"draft":false}'
+RR_GREEN='{"check_runs":[{"name":"c","status":"completed","conclusion":"success","completed_at":"2026-12-31T02:28:00Z"}]}'
+REREVIEW_DONE=0; : > "$RR_LOG"; SAME_CHANGE=0
+rereview_stale_head R "$RR_PR" "$RR_GREEN" '[]' "$(date -d 2026-12-31T03:00:00Z +%s)" >/dev/null 2>&1
+grep -q "^R 10187 90df9c4" "$RR_LOG" && ok "rereview: mm#10240 shape (merge of develop on top of unreviewed code) gets its review" || bad "rereview mm#10240: $(cat "$RR_LOG")"
+unset -f gh rereview_send
+
+# the CronJob mounts every ConfigMap that holds a file the sweep (and review-gate.sh, which it sources) reads from /config
+python3 - "$repo_root" <<'EOPY' && ok "ci-sweep: every /config file it sources is mounted by the CronJob" || bad "ci-sweep: a sourced /config file is not mounted"
+import sys, re, glob, yaml
+root = sys.argv[1]
+files = {}
+for f in glob.glob(root + '/agents/**/kustomization.yaml', recursive=True):
+    for g in (yaml.safe_load(open(f)) or {}).get('configMapGenerator', []):
+        for x in g.get('files', []):
+            files.setdefault(x.split('=')[-1].split('/')[-1], set()).add(g['name'])
+cj = yaml.safe_load(open(root + '/tekton/cronjob-ci-sweep.yaml'))
+vols = cj['spec']['jobTemplate']['spec']['template']['spec']['volumes']
+mounted = {s['configMap']['name'] for v in vols if v['name'] == 'config' for s in v['projected']['sources']}
+ref = re.compile(r'(?:/config\}?/|\$cfg/|\$\{?AGENT_CONFIG_DIR\}?/)([A-Za-z0-9_.-]+\.(?:sh|env))')
+need, todo, bad = set(), ['ci-sweep.sh', 'review-gate.sh'], []
+while todo:
+    n = todo.pop()
+    if n in need: continue
+    need.add(n)
+    found = glob.glob(root + '/agents/**/' + n, recursive=True)
+    if not found: continue
+    for m in ref.findall(open(found[0]).read()):
+        if m not in need and m in files: todo.append(m)
+for n in sorted(need):
+    if n == 'ci-sweep.sh' or n not in files: continue
+    if not (files[n] & mounted): bad.append((n, sorted(files[n])))
+if bad: print('not mounted:', bad); sys.exit(1)
+EOPY
+
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
