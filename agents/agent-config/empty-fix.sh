@@ -130,15 +130,19 @@ empty_fix_rerun() {
   [ "$pend" = 1 ] && return 2
   return 1
 }
-# ci_fix_attempts COMMENTS_JSON [MAX_RERUNS]: the automatic CI fix attempts used on a pull request (the comments `<!-- factory:ci-fix -->` of the factory, one per run). Not an attempt:
-# a run that only waited for a red base branch (`ci-base-wait`), and a run that changed no code and only started the failed jobs again (`ci-rerun SHA`), waits for the CI to end
-# (`ci-rerun-pending SHA`) or updated the branch with the moved base (`ci-refresh SHA`), up to MAX_RERUNS (default 2) of them per commit; beyond that they count, so a failure that is
-# taken for a flake again and again still ends with a person (mm#10240, 2026-12-31: attempt 2 of 2 went to a flaky test that passed on develop). Prints the number; exit 1 when the JSON cannot be read.
+# ci_fix_attempts COMMENTS_JSON [MAX_PER_COMMIT] [MAX_PER_PR]: the automatic CI fix attempts used on a pull request (the comments `<!-- factory:ci-fix -->` of the factory, one per run).
+# Not an attempt: a run that only waited for a red base branch (`ci-base-wait`), and a run that changed no code and only started the failed jobs again (`ci-rerun SHA`), waits for the
+# CI to end (`ci-rerun-pending SHA`) or updated the branch with the moved base (`ci-refresh SHA`): at most MAX_PER_COMMIT (default 3, MAX_CI_RERUNS_PER_COMMIT) of them per commit and
+# MAX_PER_PR (default 6, MAX_CI_RERUNS_PER_PR) per pull request; beyond that they count, so a failure that is taken for a flake again and again still ends with a person
+# (mm#10240, 2026-12-31: attempt 2 of 2 went to a flaky test that passed on develop). Prints the number; exit 1 when the JSON cannot be read.
 ci_fix_attempts() {
-  jq -r --argjson max "${2:-${MAX_CI_RERUNS_PER_COMMIT:-2}}" '
+  jq -r --argjson maxc "${2:-${MAX_CI_RERUNS_PER_COMMIT:-3}}" --argjson maxp "${3:-${MAX_CI_RERUNS_PER_PR:-6}}" '
     [.[] | select(.user.type == "Bot" and ((.body // "") | contains("<!-- factory:ci-fix -->")) and (((.body // "") | contains("<!-- factory:ci-base-wait ")) | not))
          | {sha: (((.body // "") | capture("<!-- factory:ci-(rerun-pending|rerun|refresh) (?<s>[0-9a-f]{7,40}) -->") | .s)? // null)}] as $a
-    | ([$a[] | select(.sha == null)] | length) + ([$a[] | select(.sha != null)] | group_by(.sha) | map(length - ([length, $max] | min)) | add // 0)' <<<"$1" 2>/dev/null
+    | ([$a[] | select(.sha == null)] | length) as $code
+    | ([$a[] | select(.sha != null)] | length) as $re
+    | ([$a[] | select(.sha != null)] | group_by(.sha) | map([length, $maxc] | min) | add // 0) as $free
+    | $code + $re - ([$free, $maxp] | min)' <<<"$1" 2>/dev/null
 }
 # empty_fix_base_wait <repo> <pr-number>: the failing checks fail the same way on the base branch (class "unrelated"), so nothing in the pull request can
 # fix them, but the base is expected to become green (mm#9289, 2026-12-22: develop was red for hours, the PR got ai:needs-human at once and merged
