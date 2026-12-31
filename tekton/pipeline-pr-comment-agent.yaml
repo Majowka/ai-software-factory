@@ -367,8 +367,11 @@ spec:
                   echo "Failed commit ${HEAD_SHA} is no longer the head of the PR (${PR_HEAD}); its own checks decide"
                   echo stale-head > /workspace/skip; exit 0
                 fi
-                ATTEMPTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" \
-                  --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->")) and ((.body | contains("<!-- factory:ci-base-wait ")) | not)) | .id' | wc -l)"
+                # A run that only re-ran the jobs, waited for the CI or refreshed the branch (no code changed) and a run that waited for a red base are not attempts,
+                # at most MAX_CI_RERUNS_PER_COMMIT per commit (empty-fix.sh ci_fix_attempts)
+                source /config/empty-fix.sh
+                ATTEMPTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" 2>/dev/null | jq -cs 'add // []' 2>/dev/null | { read -r _c && ci_fix_attempts "$_c" "${MAX_CI_RERUNS_PER_COMMIT:-2}"; })" || ATTEMPTS=""
+                [ -n "$ATTEMPTS" ] || ATTEMPTS=0
                 echo "Automatic CI fix attempts so far: ${ATTEMPTS} of ${MAX_CI_FIX_ATTEMPTS}"
                 if [ "$ATTEMPTS" -ge "$MAX_CI_FIX_ATTEMPTS" ]; then
                   if ! gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[].body' | grep -q '<!-- factory:ci-fix-gave-up -->'; then
