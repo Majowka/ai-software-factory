@@ -47,6 +47,12 @@ class T(unittest.TestCase):
         self.assertEqual(M.main({}, NOW, buf), 0)
         self.assertEqual(buf.getvalue(), "")
 
+    def test_review_open(self):
+        done = {"pushed": "a", "vt": "b=1"}
+        t = M.review_open([r(review_open=True, **done), r(**done), r(vt="b=1"), r(pushed="a")])
+        self.assertIn("z otwartymi uwagami: 1 z 2 runów", t)
+        self.assertEqual(M.review_open([r("env")]), "")
+
     def test_no_gap_note_without_gap(self):
         self.assertNotIn("luka", M.render([r("env")]))
 
