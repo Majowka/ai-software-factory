@@ -127,7 +127,7 @@ verify:
   # command: "make test"         # R: one line, at most 1 KB; script and command exclude each other
   build_timeout_minutes: 30      # S: 1 .. FACTORY_MAX_BUILD_MINUTES; still cut to the time the verify step has left
   max_fix_attempts: 3            # S: 0 .. FACTORY_MAX_FIX_ATTEMPTS; a build that stays red always gives a draft PR
-  self_review_fix_rounds: 1      # S: 0 .. FACTORY_MAX_SELF_REVIEW_FIX_ROUNDS; the final self-review always runs
+  self_review_fix_rounds: 2      # S: 0 .. FACTORY_MAX_SELF_REVIEW_FIX_ROUNDS; the final self-review always runs
   regression_test: auto          # S: auto | always (also for issues that are not bugs); it cannot be turned off
   env:                           # R: only for the build subprocess, never for the verify step or the agent
     REPO_SHARDS: "4"             #    names REPO_<NAME> or VERIFY_GATES, at most 20, values one line <= 1 KB
