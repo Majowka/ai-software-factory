@@ -3,7 +3,8 @@ EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Ser
 # ci_sentinel_regex REPO: the checks of the repository that only repeat what other jobs report (the fail-closed sentinels `CI / Backend`, `Quality Gates` ...: they turn red when a job
 # they wait for is red or was cancelled). The same list as the draft gates of ci-sweep (ci-draft-gates--<owner>--<repo>.txt, one regex per line); EMPTY_FIX_SENTINEL_RE overrides it.
 # Empty when there is no file or the regex is invalid. ci_report_infra / ci_report_cancelled leave such a check out of the decision, but only while at least one ordinary check is red:
-# a red sentinel on its own goes to the agent as before (mm 24-31.12: 7 of 15 ci-fix runs that only re-ran the jobs were started because of such a cascade).
+# a red sentinel on its own goes to the agent as before. Trade-off (one shared list on purpose): a real failure of a listed job (Artifacts, Release, Smoke, Detect Contract) is
+# not decisive while another job is red with an infra line; the re-run shows it again and then the agent gets it (mm 24-31.12: 7 of 15 ci-fix runs that only re-ran the jobs were started because of such a cascade).
 ci_sentinel_regex() {
   local f ok
   [ -z "${EMPTY_FIX_SENTINEL_RE+x}" ] || { printf '%s' "$EMPTY_FIX_SENTINEL_RE"; return 0; }
@@ -22,7 +23,9 @@ ci_report_infra() {
   [ -s "$1" ] || return 1
   grep -q '^### Commit statuses' "$1" && return 1
   local sent; sent="$(ci_sentinel_regex "${REPO_FULL_NAME:-}")"
-  awk -v re="$EMPTY_FIX_INFRA_RE" -v sent="$sent" '
+  # the sentinel regex goes through the environment: awk -v would interpret backslash escapes (`\.`) in it
+  EF_SENT="$sent" awk -v re="$EMPTY_FIX_INFRA_RE" '
+    BEGIN { sent = ENVIRON["EF_SENT"] }
     function flush() { if (n > 0 && !skip && !ok) bad = 1 }
     # an aggregate gate ("Bridge Platform Gate: failure") only repeats the jobs it waits for: it does not decide the class; so does a sentinel of the repository
     # (ci_sentinel_regex), which only counts for the decision when no ordinary check is red (n stays 0: not infra, the agent decides)
@@ -38,7 +41,7 @@ ci_report_cancelled() {
   local c="${1%.md}.checks"
   [ -s "$1" ] && [ -s "$c" ] || return 1
   local sent; sent="$(ci_sentinel_regex "${REPO_FULL_NAME:-}")"
-  awk -F'\t' -v sent="$sent" '$1 == "status" { bad = 1; next }
+  EF_SENT="$sent" awk -F'\t' 'BEGIN { sent = ENVIRON["EF_SENT"] } $1 == "status" { bad = 1; next }
        $2 ~ / Gate$/ && $2 !~ /^Maintainer Review/ { next }
        sent != "" && $2 ~ sent { next }
        { n++; if ($1 != "cancelled") bad = 1 }

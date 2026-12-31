@@ -222,4 +222,7 @@ scc 'failure\tCI / Backend\n' && fail "sentinels: a sentinel alone is not cancel
 scc 'cancelled\ttest-integration\nfailure\tUnit\nfailure\tCI / Backend\n' && fail "sentinels: a real failure next to a cancelled job" || ok "sentinels: cancelled plus a real failure is not cancelled-only"
 printf 'cancelled\ttest-integration\nfailure\tCI / Backend\n' > "$w/k.checks"; printf 'report\n' > "$w/k.md"
 REPO_FULL_NAME=o/r CI_CONFIG_DIR="$w/none" ci_report_cancelled "$w/k.md" && fail "sentinels: no list, a failure sentinel is a real failure" || ok "sentinels: without the list a failure sentinel is a real failure"
+# a backslash in the sentinel regex reaches awk unchanged (not as an escape sequence)
+printf '%s\n' "### test-frontend: failure (github-actions)" "npm error code ETIMEDOUT" "### CI v1.2 Frontend: failure (github-actions)" "sentinel" > "$w/sn4.md"
+REPO_FULL_NAME=o/r EMPTY_FIX_SENTINEL_RE='^CI v1\.2 Frontend$' ci_report_infra "$w/sn4.md" && ok "sentinels: a regex with a backslash is matched as written" || fail "sentinel backslash"
 echo "all empty-fix tests passed"
