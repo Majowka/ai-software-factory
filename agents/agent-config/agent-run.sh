@@ -1067,7 +1067,10 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=soft; case "$task" in PLAN) lsp_read_gate=1 ;; esac; else lsp_read_gate=""; fi
   # claude-api only for the tasks it may take now: a plan / implement / fix that the work lane no longer allows (UNTIL passed, ceiling reached, counter
   # unreadable while this step waited for its slot) parks like a block (rc75) instead of running on the model of the task
-  if [ "$api_mode" = api ] && claude_api_work_task && [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && ! claude_api_task_ok; then
+  # one reading of the lane decides both the refusal and the Haiku model (a second, failing read must not leave a plan on Sonnet)
+  work_lane_run=""
+  if [ "$api_mode" = api ] && claude_api_work_task && claude_api_work_active; then work_lane_run=1; fi
+  if [ "$api_mode" = api ] && claude_api_work_task && [ -z "$work_lane_run" ] && [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && ! claude_api_task_ok; then
     echo "=== ${task}: claude-api work lane is shut (UNTIL, ceiling or counter): not calling it ===" | tee -a "$log"
     effort_arm=""
     claude_limited="work lane shut"; rc=75; used="${eng_name} (work lane shut)"; ran+=("$used")
@@ -1077,7 +1080,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   if [ "$api_mode" = api ]; then
     model="${fc_model_claude:-$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")}"
     # the work lane (plan / implement / fix on claude-api while the other engines are used up): Haiku only, whatever the model of the task would be
-    if claude_api_work_task && claude_api_work_active; then model=haiku; fi
+    if [ -n "$work_lane_run" ]; then model=haiku; fi
   else
     model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
   fi
