@@ -18,7 +18,7 @@ pp() { printf '{"metadata":{"name":"%s","labels":{"tekton.dev/pipelineRun":"%s"}
 { echo '{"items":['; pp gone-run gone-run-pod 1200 "$PVMSG"; echo ,; pp live-run live-run-pod 1200 "$PVMSG"; echo ,
   pp fresh-run fresh-run-pod 120 "$PVMSG"; echo ,; pp other-run other-run-pod 1200 "0/20 nodes are available: 20 Insufficient cpu."; echo ,
   pp max-run-resume3 max-pod 1200 "$PVMSG"; echo ']}'; } > "$w/pending.json"
-echo '{"items":[{"metadata":{"name":"n1"}},{"metadata":{"name":"n2"}},{"metadata":{"name":"n3","labels":{"pool":"full"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}' > "$w/nodes.json"
+echo '{"items":[{"metadata":{"name":"n1"}},{"metadata":{"name":"n2"}},{"metadata":{"name":"n3","labels":{"pool":"full"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"n4","labels":{"kubernetes.io/hostname":"h4"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}' > "$w/nodes.json"
 # every pod of every run, with its node and its volume: the workspace pod and the authorize pod (no PVC, another node)
 allpods() { cat <<J
 {"items":[
@@ -32,7 +32,7 @@ J
 }
 mkdir -p "$w/ann"
 # the annotations written by PATCH (stranded_note) come back on GET, as on the cluster
-orig() { local a='{}'; [ ! -f "$w/ann/$1" ] || a="$(cat "$w/ann/$1")"; jq -cn --arg n "$1" --argjson a "$a" '{apiVersion:"tekton.dev/v1",kind:"PipelineRun",metadata:{name:$n,labels:{"tekton.dev/pipeline":"p","ai-factory/x":"1"},annotations:({"ai-factory/requested-at":"2026-12-29T13:24:23Z","ai-factory/delivery":"d1"} + $a)},spec:({pipelineRef:{name:"pr-comment-agent"},params:[{name:"pr-number",value:"10176"}]} + (if ($n | startswith("unr")) then {taskRunTemplate:{serviceAccountName:"pipeline",podTemplate:{priorityClassName:"ai-factory",affinity:{nodeAffinity:{requiredDuringSchedulingIgnoredDuringExecution:{nodeSelectorTerms:[{matchExpressions:[{key:"pool",operator:"In",values:[(if $n == "unr-full" then "full" else "kamil-poc" end)]}]}]}}},env:[{name:"OPENCODE_FREE_EXPECTED_EGRESS_IP",value:"79.187.38.203"},{name:"X",value:"1"}]}}} else {} end))}'; }
+orig() { local a='{}'; [ ! -f "$w/ann/$1" ] || a="$(cat "$w/ann/$1")"; jq -cn --arg n "$1" --argjson a "$a" '{apiVersion:"tekton.dev/v1",kind:"PipelineRun",metadata:{name:$n,labels:{"tekton.dev/pipeline":"p","ai-factory/x":"1"},annotations:({"ai-factory/requested-at":"2026-12-29T13:24:23Z","ai-factory/delivery":"d1"} + $a)},spec:({pipelineRef:{name:"pr-comment-agent"},params:[{name:"pr-number",value:"10176"}]} + (if ($n | startswith("unr")) then {taskRunTemplate:{serviceAccountName:"pipeline",podTemplate:{priorityClassName:"ai-factory",affinity:{nodeAffinity:{requiredDuringSchedulingIgnoredDuringExecution:{nodeSelectorTerms:[{matchExpressions:[{key:(if $n == "unr-host" then "kubernetes.io/hostname" else "pool" end),operator:"In",values:[(if $n == "unr-full" then "full" elif $n == "unr-host" then "h4" else "kamil-poc" end)]}]}]}}},env:[{name:"OPENCODE_FREE_EXPECTED_EGRESS_IP",value:"79.187.38.203"},{name:"X",value:"1"}]}}} else {} end))}'; }
 : > "$w/k8s.log"
 api() { local m="$1" p="$2" out="$3"; shift 3; echo "$m $p $*" >> "$w/k8s.log"
   case "$m $p" in
@@ -77,13 +77,13 @@ stranded_tick >/dev/null 2>&1
 check "earlier pods deleted and never noted: nothing is touched" "! grep -q '^POST \|^PATCH ' '$w/k8s.log'"
 # --- a run whose first pod waits for a node its egress-pinning affinity names (every node of the pool cordoned): created again unpinned ---
 AFFMSG="0/25 nodes are available: 10 node(s) were unschedulable, 7 node(s) didn't match Pod's node affinity/selector, 8 node(s) had untolerated taint."
-upp() { local pool=kamil-poc; [ "$1" != unr-full ] || pool=full; printf '{"metadata":{"name":"%s","labels":{"tekton.dev/pipelineRun":"%s"},"creationTimestamp":"%s"},"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"pool","operator":"In","values":["%s"]}]}]}}}},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","lastTransitionTime":"%s","message":"%s"}]}}' "$2" "$1" "$(iso $((now - $3)))" "$pool" "$(iso $((now - $3)))" "$4"; }
-{ echo '{"items":['; upp unr-run unr-pod 1200 "$AFFMSG"; echo ,; upp unr-fresh unr-fresh-pod 120 "$AFFMSG"; echo ,; upp unr-vol unr-vol-pod 1200 "$AFFMSG"; echo ,; upp unr-full unr-full-pod 1200 "$AFFMSG"; echo ']}'; } > "$w/pending.json"
+upp() { local pool=kamil-poc key=pool; [ "$1" != unr-full ] || pool=full; [ "$1" != unr-host ] || { pool=h4; key=kubernetes.io/hostname; }; printf '{"metadata":{"name":"%s","labels":{"tekton.dev/pipelineRun":"%s"},"creationTimestamp":"%s"},"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"%s","operator":"In","values":["%s"]}]}]}}}},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","lastTransitionTime":"%s","message":"%s"}]}}' "$2" "$1" "$(iso $((now - $3)))" "$key" "$pool" "$(iso $((now - $3)))" "$4"; }
+{ echo '{"items":['; upp unr-run unr-pod 1200 "$AFFMSG"; echo ,; upp unr-fresh unr-fresh-pod 120 "$AFFMSG"; echo ,; upp unr-vol unr-vol-pod 1200 "$AFFMSG"; echo ,; upp unr-full unr-full-pod 1200 "$AFFMSG"; echo ,; upp unr-host unr-host-pod 1200 "$AFFMSG"; echo ']}'; } > "$w/pending.json"
 GONE_PODS=0; rm -rf "$STATE/stranded" "$w/ann"; mkdir -p "$STATE/stranded" "$w/ann"
 echo '{"ai-factory/volume-node-0123456789":"pvc-unr-vol n1"}' > "$w/ann/unr-vol"
 : > "$w/k8s.log"; echo enforce > "$MODE_DIR/stranded"
 out="$(stranded_tick 2>&1)"; echo "$out" | sed 's/^/  | /'
 check "unrouted: the run is created again waiting, class unrouted, without affinity and the expected egress IP (other env kept)" "jq -e '.metadata.name == \"unr-run-resume1\" and .spec.status == \"PipelineRunPending\" and .metadata.labels[\"ai-factory/failure-class\"] == \"unrouted\" and (.spec.taskRunTemplate.podTemplate | has(\"affinity\") | not) and ([.spec.taskRunTemplate.podTemplate.env[].name] == [\"X\"]) and .spec.taskRunTemplate.podTemplate.priorityClassName == \"ai-factory\" and (.metadata.annotations | has(\"ai-factory/egress-ip\") | not)' '$STATE/stranded/new.json' >/dev/null"
 check "unrouted: the old run is cancelled" "grep -q '^PATCH .*pipelineruns/unr-run .*Cancelled' '$w/k8s.log'"
-check "unrouted: a fresh pod, a run with a noted volume and a pin that a Ready node still matches are left" "! grep -q 'unr-fresh\|unr-vol\|unr-full' <<<\"\$(grep '^POST \|^PATCH .*Cancelled' '$w/k8s.log')\""
+check "unrouted: a fresh pod, a run with a noted volume and a pin that a Ready node still matches are left" "! grep -q 'unr-fresh\|unr-vol\|unr-full\|unr-host' <<<\"\$(grep '^POST \|^PATCH .*Cancelled' '$w/k8s.log')\""
 echo "$fails failed"; exit $((fails > 0))

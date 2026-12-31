@@ -94,7 +94,7 @@ unrouted_find() {
     | select($c != null and (($c.message // "") | contains("node affinity/selector"))
       and ($t | length > 0) and ($t | all(.[]; (.matchExpressions // []) as $e | ($e | length > 0) and ($e | all(.[]; (.key == "kubernetes.io/hostname" or .key == "pool") and .operator == "In"))))
       and ([$nodes[0].items[] | select(((.spec.unschedulable // false) | not) and any(.status.conditions[]?; .type == "Ready" and .status == "True"))
-            | . as $n | select($t | any(.[]; (.matchExpressions // []) | all(.[]; ((($n.metadata.labels // {}) + {"kubernetes.io/hostname": $n.metadata.name})[.key] // "") as $v | .values | index($v) != null)))] | length == 0)
+            | . as $n | select($t | any(.[]; (.matchExpressions // []) | all(.[]; (($n.metadata.labels // {})[.key] // "") as $v | .values | index($v) != null)))] | length == 0)
       and ((now - (($c.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601? // now)) > ($min * 60)))
     | "\(.metadata.labels["tekton.dev/pipelineRun"]) \(.metadata.name)"' "$d/pending.json" 2>/dev/null | sort -u > "$d/ucand.txt" || return 0
   while read -r run pod; do
