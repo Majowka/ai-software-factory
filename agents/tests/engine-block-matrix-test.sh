@@ -334,10 +334,10 @@ work_lane on 7200 3.0; ROUND_START=0 dispatch
 started pr-review-agent-run-rev && ! started pr-comment-agent-run-fix && ! grep -q "free_only=1" "$D/out.log" \
   && ok "work lane shut, free usable, odd round: the reserve round as before (the review starts, the fix waits)" || bad "lane shut, odd round: $(grep -E 'LLM|started|work lane' "$D/out.log")"
 work_lane on 7200 3.0; ROUND_START=1 dispatch
-started pr-comment-agent-run-fix && ! started pr-review-agent-run-rev \
-  && ok "work lane shut, free usable, even round: the fix of the free repository starts on free, the review waits one round" || bad "lane shut, even round: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+started pr-ci-fix-abc && ! started pr-comment-agent-run-fix && ! started pr-review-agent-run-rev \
+  && ok "work lane shut, free usable, even round: the automatic ci-fix starts on free; the descriptive fix (a plan step Free cannot take) and the review wait" || bad "lane shut, even round: $(grep -E 'LLM|started|work lane' "$D/out.log")"
 set_blocks opencode claude agy-gemini agy-claude opencode-free; work_lane on 7200 3.0; ROUND_START=1 dispatch
-! started pr-comment-agent-run-fix && started pr-review-agent-run-rev \
+! started pr-comment-agent-run-fix && ! grep -q "free_only=1" "$D/out.log" && started pr-review-agent-run-rev \
   && ok "work lane shut, free blocked, even round: no free round, the reserve round goes on" || bad "lane shut, free blocked: $(grep -E 'LLM|started|work lane' "$D/out.log")"
 set_blocks opencode claude agy-gemini agy-claude
 work_lane on 7200 -; dispatch
