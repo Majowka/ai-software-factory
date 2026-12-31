@@ -276,10 +276,23 @@ export FREE_EGRESS_FIT_FILE="$w/fit.json"
 printf '%s' "$fit" > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "an idle one-node group with 1000 millicpu free should be skipped for the group that fits, got $route"
-[ "$(jq -r '[.table[] | select(.fits | not) | .ip] | join(",")' <<<"$route")" = 198.51.100.1 ] || fail "the table should mark the group that does not fit"
-printf '{"one":1000,"big":900}' > "$w/fit.json"
+[ "$(jq -r '[.table[] | select(.fits | not) | .ip] | join(",")' <<<"$route")" = 198.51.100.1,198.51.100.3 ] || fail "the table should mark the groups that do not fit (the one-node group and the pool without a schedulable node)"
+printf '{"one":1000,"big":900,"pool:p":8000}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
-[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.3 ] || fail "a pool group (no hostname pin) always fits and should be chosen when the pinned groups do not, got $route"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.3 ] || fail "a pool group with schedulable nodes should be chosen when the pinned groups do not fit, got $route"
+# every node of the pool cordoned or NotReady: no "pool:p" key, so the pool group is skipped while another group fits
+printf '{"one":1000,"big":2920}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.table[] | select(.ip == "198.51.100.3") | .fits' <<<"$route")" = false ] || fail "a pool group without a schedulable node should not fit, got $route"
+[ "$(jq -r '.ip' <<<"$route")" != 198.51.100.3 ] || fail "a pool group without a schedulable node must not be chosen while another group fits, got $route"
+cat > "$w/nodes-pool.json" <<'JSON'
+{"items":[
+ {"metadata":{"name":"p1","labels":{"kubernetes.io/hostname":"p1","pool":"p"}},"spec":{"unschedulable":true},"status":{"allocatable":{"cpu":"4"},"conditions":[{"type":"Ready","status":"True"}]}},
+ {"metadata":{"name":"p2","labels":{"kubernetes.io/hostname":"p2","pool":"p"}},"spec":{},"status":{"allocatable":{"cpu":"4"},"conditions":[{"type":"Ready","status":"False"}]}},
+ {"metadata":{"name":"p3","labels":{"kubernetes.io/hostname":"p3","pool":"p"}},"spec":{},"status":{"allocatable":{"cpu":"4"},"conditions":[{"type":"Ready","status":"True"}]}}]}
+JSON
+printf '{"items":[]}' > "$w/pods-pool.json"
+[ "$(free_egress_fit "$w/nodes-pool.json" "$w/pods-pool.json" | jq -c .)" = '{"p3":4000,"pool:p":4000}' ] || fail "free_egress_fit should add the free millicpu of the schedulable nodes of a pool label, got $(free_egress_fit "$w/nodes-pool.json" "$w/pods-pool.json")"
 printf '{}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "an unknown capacity should leave the choice to the load weighting"

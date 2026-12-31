@@ -18,8 +18,11 @@ free_egress_fit() {
     | [$nodes[0].items[]?
        | select((.spec.unschedulable // false | not)
                 and ([.status.conditions[]? | select(.type == "Ready")][0].status == "True"))
-       | {key: .metadata.labels["kubernetes.io/hostname"], value: ((.status.allocatable.cpu | mcpu) - ($used[.metadata.labels["kubernetes.io/hostname"]] // 0))}]
-    | from_entries'
+       | {key: .metadata.labels["kubernetes.io/hostname"], value: ((.status.allocatable.cpu | mcpu) - ($used[.metadata.labels["kubernetes.io/hostname"]] // 0)), pool: .metadata.labels.pool}] as $free
+    # "pool:<label>": the free millicpu of all Ready schedulable nodes of that `pool` label, so a group pinned to a pool (not to hostnames) is skipped
+    # when every node of the pool is cordoned or NotReady (2026-12-31: all kamil-poc nodes cordoned, runs pinned to the pool stayed Pending)
+    | ([$free[] | {key: .key, value: .value}] | from_entries)
+      + ([$free[] | select(.pool != null)] | group_by(.pool) | map({key: ("pool:" + .[0].pool), value: (map(.value) | add)}) | from_entries)'
 }
 
 # Pick a measured OpenCode Free egress route that is not quota-blocked, preferring the least-loaded IP.
@@ -53,7 +56,10 @@ free_egress_select() {
         | ($g.nodes // ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | (.values | length)] | add) // 8) as $nodes
         | {ip: $g.ip, matchExpressions: $g.matchExpressions, until: $until, nodes: ($nodes | if . < 1 then 1 else . end),
            fits: (($fit | length) == 0 or ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $h
-              | ($h | length) == 0 or ([$h[] | ((($fit[.] // 0) - $reserve) / $need | floor | if . < 0 then 0 else . end)] | add) > ($added[$g.ip] // 0))),
+              | [$g.matchExpressions[]? | select(.key == "pool" and .operator == "In") | .values[]] as $pl
+              | if ($h | length) > 0 then ([$h[] | ((($fit[.] // 0) - $reserve) / $need | floor | if . < 0 then 0 else . end)] | add) > ($added[$g.ip] // 0)
+                elif ($pl | length) > 0 then ((([$pl[] | ($fit["pool:" + .] // 0)] | add) - $reserve) / $need | floor) > ($added[$g.ip] // 0)
+                else true end)),
            blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
     | if length == 0 then error("no configured OpenCode Free egress groups") else
         . as $all
