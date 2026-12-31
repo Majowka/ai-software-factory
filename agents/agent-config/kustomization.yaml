@@ -63,6 +63,7 @@ configMapGenerator:
       - review-gate.sh
       - review-cite.sh
       - review-complete.sh
+      - review-diff-parts.py
       - review-spec-origin.sh
       - plan-spec.sh
       - triage-spec.sh

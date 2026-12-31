@@ -142,6 +142,22 @@ if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
    && [ "$(jq '[.[] | select(.outdated | not)] | length' "$w/open-threads.md.threads.json" 2>/dev/null || echo 0)" -gt 0 ]; then
   echo "Verdict approve but $(jq '[.[] | select(.outdated | not)] | length' "$w/open-threads.md.threads.json") review thread(s) are still open: posting as comment"; VERDICT=comment
 fi
+# Coverage of the diff (the review step gave the agent the diff in parts that end with random receipts; DIFF_RECEIPTS is a parameter of the run, not a
+# file of the agent). Parts without their receipt in read_parts were not read: the review is posted, but it is marked incomplete, gives no approval,
+# does not say "Looks good" and keeps auto-merge off. Runs that predate the parts have no receipts: nothing to check.
+COV_MISSING=""
+if [ -n "${DIFF_RECEIPTS:-}" ] && [ -f "$w/out/review.md" ]; then
+  . "${AGENT_CONFIG_DIR:-/config}/review-complete.sh"
+  COV_MISSING="$(review_diff_missing "$w/out/review.json" "$DIFF_RECEIPTS")"
+  if [ -n "$COV_MISSING" ]; then
+    echo "Coverage: the review did not read part(s) ${COV_MISSING} of the diff: no approval, posted as incomplete"
+    [ "$VERDICT" != approve ] || VERDICT=comment
+    python3 -I "${AGENT_CONFIG_DIR:-/config}/review-diff-parts.py" "$w/pr.diff" "$w/cov-parts" >/dev/null 2>&1 || true
+    sed -i 's/\*\*Looks good\*\*/**Incomplete**/Ig' "$w/out/review.md" 2>/dev/null || true
+    review_diff_note "$COV_MISSING" "$w/cov-parts/parts.json" "$w/cov-parts/SKIPPED.txt" >> "$w/out/review.md" 2>/dev/null || true
+  fi
+fi
+COV_TOTAL="$(wc -w <<<"${DIFF_RECEIPTS:-}" | tr -d ' ')"; COV_READ=$(( COV_TOTAL - $(wc -w <<<"$COV_MISSING" | tr -d ' ') ))
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
 # A verdict "changes needed" with no remark at all (none listed, none cited from an open thread) has nothing to show inline: say so
@@ -150,9 +166,9 @@ NOREMARK=0
 if [ "$STRUCTURED" = 1 ] && [ "$VERDICT" = "request_changes" ] && [ "$(jq '.findings | length' "$w/findings.json")" -eq 0 ] && [ "${DUPN:-0}" -eq 0 ]; then
   NOREMARK=1; echo "Verdict request_changes but no remark to show: the review says so, auto-merge stays off"
 fi
-# For the run log (record-run, field rv): the verdict and the number of blockers and majors only, no text of the review
+# For the run log (record-run, field rv): the verdict, the number of blockers and majors and the parts of the diff read (read/total), no text of the review
 # REVIEW_RESULT_OUT: the publish step's Tekton result (the step's workspace is read-only and its work directory is its own pod's)
-[ -z "${REVIEW_RESULT_OUT:-}" ] || printf '%s %s %s' "$VERDICT" "$BLOCKERS" "$MAJORS" > "$REVIEW_RESULT_OUT" 2>/dev/null || true
+[ -z "${REVIEW_RESULT_OUT:-}" ] || printf '%s %s %s%s' "$VERDICT" "$BLOCKERS" "$MAJORS" "$([ "$COV_TOTAL" -gt 0 ] && echo " ${COV_READ}/${COV_TOTAL}")" > "$REVIEW_RESULT_OUT" 2>/dev/null || true
 
 # approve-gate of the image: class of the pull request (A allowlist, B protected paths, C the rest) and the deterministic
 # checks of an approval. Only for REVIEW_ADVICE_REPOS. Fail-closed: when it cannot decide, the class is B (no auto-merge,
@@ -286,6 +302,7 @@ if [ "$MODE" = auto ]; then
   # pull request keeps its advice-only note and a gate failure keeps its own.
   if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; GATE_NOTE=majors; fi
   if [ "$GATE" = merge ] && [ "$NOREMARK" = 1 ]; then GATE=hold; GATE_NOTE=noremark; fi
+  if [ "$GATE" = merge ] && [ -n "$COV_MISSING" ]; then GATE=hold; GATE_NOTE=incomplete; fi
   echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
   # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
   if [ "$GATE" = hold ]; then
@@ -297,6 +314,7 @@ if [ "$MODE" = auto ]; then
       human|pinhold) reason="PR człowieka (tylko recenzja)" ;;
       majors) reason="uwagi do poprawy (verdict: zmiany potrzebne)" ;;
       noremark) reason="werdykt „zmiany potrzebne” bez żadnej uwagi" ;;
+      incomplete) reason="review nie przeczytało całego diffu" ;;
       partial) reason="zmiana częściowa lub uwagi po self-review" ;;
       repo) reason="reguły repo (.factory/factory.yaml)" ;;
       gatefail) reason="bramka nie zdecydowała" ;;
@@ -313,6 +331,7 @@ gate_text() {
           elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
           elif [ "$GATE_NOTE" = majors ]; then printf '**Auto-merge:** off: the verdict is that changes are needed (%s verified major remark(s)). A person decides.\n\n' "$VMAJORS"
           elif [ "$GATE_NOTE" = noremark ]; then printf '**Auto-merge:** off: the verdict is that changes are needed but the reviewer listed no remark to fix. A person decides; comment `@ai review` to run it again.\n\n'
+          elif [ "$GATE_NOTE" = incomplete ]; then printf '**Auto-merge:** off: this review did not read the whole diff (see Not reviewed), so it cannot clear the merge. A person decides; comment `@ai review again` to run it again.\n\n'
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
@@ -390,6 +409,7 @@ pin_recheck() {
 pin_marker() {
   [ "$GATE_NOTE" != pinhold ] || { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
 }
+if [ -n "$COV_MISSING" ] && [ "$EVENT" != REQUEST_CHANGES ]; then NO_APPROVE_WHY="the review did not read the whole diff (part(s) ${COV_MISSING}, see Not reviewed)"; fi
 pin_recheck
 
 # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
