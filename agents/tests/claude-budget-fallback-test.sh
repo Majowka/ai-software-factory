@@ -28,7 +28,7 @@ check "agent-run: another engine stays" '[ "$(run 0 opencode-free)" = "opencode-
 check "agent-run: an engine:claude-api label stays" '[ "$(run 0 claude-api engine:claude-api)" = "claude-api claude off" ]'
 check "agent-run: without the subscription token nothing changes" '[ "$(run 0 claude-api "" "")" = "claude-api claude-api on" ]'
 # claude_api_open: a FALLBACK to claude-api needs credentials AND no active block (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy)
-awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
+awk '/^claude_api_task_(ok|listed)\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
 check "claude_api_open is defined" '[ -s "$w/open.sh" ]'
 open() { ( claude_api_ready() { [ "${READY:-1}" = 1 ]; }; llm_block_until() { echo "${B:-0}"; }; pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }; source "$w/open.sh"; claude_api_open ); }
 check "claude_api_open: credentials, no block: open" 'open'

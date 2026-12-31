@@ -1037,7 +1037,8 @@ claude_api_work_agy_first() {
   return 1
 }
 claude_api_work_task() { case "$task" in PLAN|IMPLEMENT|FIX) return 0 ;; *) return 1 ;; esac; }
-claude_api_task_ok() { local l; l="$(pick CLAUDE_API_TASKS '')"; l="${l//,/ }"; [ -z "${l// /}" ] || [[ " $l " == *" ${task} "* ]] || { claude_api_work_task && claude_api_work_active; }; }
+claude_api_task_listed() { local l; l="$(pick CLAUDE_API_TASKS '')"; l="${l//,/ }"; [ -z "${l// /}" ] || [[ " $l " == *" ${task} "* ]]; }
+claude_api_task_ok() { claude_api_task_listed || { claude_api_work_task && claude_api_work_active; }; }
 claude_api_open() { claude_api_ready && claude_api_task_ok && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
   local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
@@ -1070,7 +1071,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # one reading of the lane decides both the refusal and the Haiku model (a second, failing read must not leave a plan on Sonnet)
   work_lane_run=""
   if [ "$api_mode" = api ] && claude_api_work_task && claude_api_work_active; then work_lane_run=1; fi
-  if [ "$api_mode" = api ] && claude_api_work_task && [ -z "$work_lane_run" ] && [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && ! claude_api_task_ok; then
+  if [ "$api_mode" = api ] && claude_api_work_task && [ -z "$work_lane_run" ] && [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && ! claude_api_task_listed; then
     echo "=== ${task}: claude-api work lane is shut (UNTIL, ceiling or counter): not calling it ===" | tee -a "$log"
     effort_arm=""
     claude_limited="work lane shut"; rc=75; used="${eng_name} (work lane shut)"; ran+=("$used")
