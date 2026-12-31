@@ -78,7 +78,7 @@ dispatch() { # run one dispatch round; the output is $D/out.log
   : > "$D/calls.log"; rm -rf "$D/tmp/"* ; rm -f "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
   find "$D/leases" -name 'task-*' -delete
   date +%s > "$D/ok"; mkdir -p "$D/mode"; echo enforce > "$D/mode/lease"; echo enforce > "$D/mode/cancel"; echo enforce > "$D/mode/mirror"
-  ( export D FREE_EGRESS_REQUIRE_FIT=0 FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE="$max_active" REVIEW_LANE="$review_lane" POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
+  ( export D ROUND_START="${ROUND_START:-0}" FREE_EGRESS_REQUIRE_FIT=0 FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE="$max_active" REVIEW_LANE="$review_lane" POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
       TASK_OF_FILE="$D/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" \
       LB_DIR="$D/lb" TL_DIR="$D/tl" FACTORY_REPOS="$FREE_REPO $OTHER_REPO" MODE_DIR="$D/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$D/routing.env"
     cd "$D" && bash -c "source '$D/stub.sh'; $(sed "s#/tmp/#$D/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/egress/routes.json#$D/routes.json#g; s#/config/free-egress-routing.sh#$repo_root/agents/agent-config/free-egress-routing.sh#g; s#/config/engine-state.sh#$repo_root/agents/agent-config/engine-state.sh#g" "$w/dispatch.sh")" > "$D/out.log" 2>&1 ) || true
@@ -329,6 +329,17 @@ cp "$D/runs.lane.json" "$D/runs.json"
 work_lane on 7200 3.0; dispatch
 started pr-review-agent-run-rev && ! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
   && ok "work lane at its ceiling (3.0 of 3 USD): the review goes on, the plan / implement / fix runs wait, the log says why" || bad "work lane at ceiling: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+# Lane shut, OpenCode free usable (2026-12-31 22:30Z: 6 tasks queued for 3 h, free idle): every second round is a free round, the others stay the reserve round
+work_lane on 7200 3.0; ROUND_START=0 dispatch
+started pr-review-agent-run-rev && ! started pr-comment-agent-run-fix && ! grep -q "free_only=1" "$D/out.log" \
+  && ok "work lane shut, free usable, odd round: the reserve round as before (the review starts, the fix waits)" || bad "lane shut, odd round: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 3.0; ROUND_START=1 dispatch
+started pr-ci-fix-abc && ! started pr-comment-agent-run-fix && ! started pr-review-agent-run-rev \
+  && ok "work lane shut, free usable, even round: the automatic ci-fix starts on free; the descriptive fix (a plan step Free cannot take) and the review wait" || bad "lane shut, even round: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+set_blocks opencode claude agy-gemini agy-claude opencode-free; work_lane on 7200 3.0; ROUND_START=1 dispatch
+! started pr-comment-agent-run-fix && ! grep -q "free_only=1" "$D/out.log" && started pr-review-agent-run-rev \
+  && ok "work lane shut, free blocked, even round: no free round, the reserve round goes on" || bad "lane shut, free blocked: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+set_blocks opencode claude agy-gemini agy-claude
 work_lane on 7200 -; dispatch
 ! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
   && ok "work lane, no spend Lease (counter unreadable): shut (fail closed)" || bad "work lane without a counter: $(grep -E 'LLM|started|work lane' "$D/out.log")"
