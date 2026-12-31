@@ -85,11 +85,16 @@ stranded_find() {
 unrouted_find() {
   local d="$STRANDED_DIR" code run pod
   [ -s "$d/pending.json" ] && [ -f "$d/note-ok" ] || return 0
-  jq -r --argjson min "${STRANDED_MINUTES:-10}" '.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] != null)
+  # a pod that a Ready schedulable node still matches waits for capacity, not for a route (the scheduler message can name both reasons): fail closed without a node list
+  code="$(api GET "/api/v1/nodes" "$d/unodes.json" --max-time 20)"
+  [ "${code: -3}" = 200 ] && jq -e '.items | length > 0' "$d/unodes.json" >/dev/null 2>&1 || return 0
+  jq -r --slurpfile nodes "$d/unodes.json" --argjson min "${STRANDED_MINUTES:-10}" '.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] != null)
     | (.status.conditions // [] | map(select(.type == "PodScheduled" and .status == "False")) | first) as $c
+    | (.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // []) as $t
     | select($c != null and (($c.message // "") | contains("node affinity/selector"))
-      and ((.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // []) as $t
-        | ($t | length > 0) and ($t | all(.[]; (.matchExpressions // []) as $e | ($e | length > 0) and ($e | all(.[]; (.key == "kubernetes.io/hostname" or .key == "pool") and .operator == "In")))))
+      and ($t | length > 0) and ($t | all(.[]; (.matchExpressions // []) as $e | ($e | length > 0) and ($e | all(.[]; (.key == "kubernetes.io/hostname" or .key == "pool") and .operator == "In"))))
+      and ([$nodes[0].items[] | select(((.spec.unschedulable // false) | not) and any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+            | . as $n | select($t | any(.[]; (.matchExpressions // []) | all(.[]; ((($n.metadata.labels // {}) + {"kubernetes.io/hostname": $n.metadata.name})[.key] // "") as $v | .values | index($v) != null)))] | length == 0)
       and ((now - (($c.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601? // now)) > ($min * 60)))
     | "\(.metadata.labels["tekton.dev/pipelineRun"]) \(.metadata.name)"' "$d/pending.json" 2>/dev/null | sort -u > "$d/ucand.txt" || return 0
   while read -r run pod; do
