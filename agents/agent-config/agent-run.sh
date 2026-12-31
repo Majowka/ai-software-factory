@@ -1010,20 +1010,20 @@ claude_api_ready() {
 # claude_api_task_ok: CLAUDE_API_TASKS (routing.env, e.g. "REVIEW CI_FIX"; commas allowed) lists the tasks that may run on claude-api; empty = all. The credit is the plan's
 # 100 USD per billing cycle: Max first, claude-api a reserve for the review and the automatic ci-fix (2026-12-26). Every fallback and the router ask this through claude_api_open.
 # claude_api_work_active: the temporary work lane (routing.env CLAUDE_API_WORK=on until CLAUDE_API_WORK_UNTIL): plan, implement and fix may run on claude-api, on Haiku only.
-# The dispatcher starts no new run above CLAUDE_API_WORK_DAY_USD; here a run already started finishes up to 1.5 x that (llm_work_day_usd), its end gets 2 h of grace after UNTIL,
-# and a usable agy (last resort) takes the task first. Unreadable settings or counter = closed.
+# The dispatcher starts no new run above CLAUDE_API_WORK_DAY_USD and the agent holds the same ceiling (llm_work_day_usd), and UNTIL, for every step; a run cut off by either parks
+# (rc75, resumes after the reset of Max, which is also the UNTIL of the lane). A usable agy (last resort) takes the task first. Unreadable settings or counter = closed.
 claude_api_work_active() {
   local u e cap spent
   [ "$(pick CLAUDE_API_WORK off)" = on ] || return 1
   u="$(pick CLAUDE_API_WORK_UNTIL '')"; [ -n "$u" ] || return 1
   e="$(date -u -d "$u" +%s 2>/dev/null)" || return 1
-  [ "$(date +%s)" -lt $(( e + 7200 )) ] || return 1
+  [ "$(date +%s)" -lt "$e" ] || return 1
   # The lane works only where the dispatcher's api_only round does: agy (the last resort) is used up or not there. A usable agy takes the task first.
   claude_api_work_agy_first && return 1
-  # The agent's own ceiling is 1.5 x the dispatcher's (a run started under the ceiling finishes its steps); an unreadable counter closes the lane
+  # The agent holds the same ceiling as the dispatcher (a counter at or over it closes the lane for every step); an unreadable counter closes it too
   cap="$(pick CLAUDE_API_WORK_DAY_USD 3)"; [[ "$cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
   spent="$(llm_work_day_usd 2>/dev/null)" || return 1
-  awk -v s="$spent" -v c="$cap" 'BEGIN{exit !(s < c * 1.5)}'
+  awk -v s="$spent" -v c="$cap" 'BEGIN{exit !(s < c)}'
 }
 # claude_api_work_agy_first: agy is the last resort (LLM_LAST_RESORT) and one of its pools is not blocked: it takes the task before the work lane of claude-api
 claude_api_work_agy_first() {

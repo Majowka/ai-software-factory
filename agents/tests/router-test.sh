@@ -131,7 +131,7 @@ r="$(ca TRIAGE hard)"; check "reserve: Max blocked: triage never falls back to c
 r="$(CLAUDE_MODEL=haiku ca CI_FIX hard)"; check "pace: ci-fix (Haiku), Max and OpenCode blocked, claude-api under its pace: claude-api (a tie goes before agy)" '[[ "$r" == "claude-api "* ]]'
 r="$(CLAUDE_MODEL=haiku CA_PACE=0 ca CI_FIX hard)"; check "pace: ci-fix, Max and OpenCode blocked, claude-api over its pace: agy" '[[ "$r" == "agy "* ]]'
 # The work lane (CLAUDE_API_WORK=on until CLAUDE_API_WORK_UNTIL): plan, implement and fix may use claude-api (Haiku forced in run_claude) only where the dispatcher's api_only
-# round works: agy (the last resort) blocked, the day's counter readable and under 1.5 x the ceiling, UNTIL (+ 2 h of grace) ahead; triage never. Off / expired / unreadable = closed.
+# round works: agy (the last resort) blocked, the day's counter readable and under the ceiling, UNTIL ahead; triage never. Off / expired / unreadable = closed.
 fut="$(date -u -d '+2 hours' +%FT%TZ)"; past="$(date -u -d '-3 hours' +%FT%TZ)"
 lane() { CLAUDE_API_WORK=on CLAUDE_API_WORK_UNTIL="${LANE_UNTIL:-$fut}" AGY_BLOCKED="${AGY_BLOCKED-1}" ca "$@"; }
 r="$(lane PLAN hard)"; check "work lane on, agy blocked: Max blocked, the plan may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
@@ -141,11 +141,11 @@ r="$(lane PLAN hard)"; check "work lane on, agy blocked: the plan is routed to c
 r="$(lane FIX none)"; check "work lane on, Max open: fix on Sonnet goes to Max, not to claude-api (a tie never goes to the work lane)" '[[ "$r" == "claude "* ]]'
 r="$(lane PLAN none)"; check "work lane on, Max open: the plan goes to Max, never to claude-api in a tie" '[[ "$r" == "claude "* ]]'
 r="$(AGY_BLOCKED= lane PLAN hard)"; check "work lane on, agy NOT blocked (a usable pool): agy takes the plan first, claude-api closed (no bypass of the dispatcher's api_only round)" '[[ "$r" == *" closed" ]]'
-r="$(WORK_USD=3.5 lane PLAN hard)"; check "work lane: today's work spend 3.5 (< 1.5 x 3): a started run may go on (open)" '[[ "$r" == *" open" ]]'
-r="$(WORK_USD=4.6 lane PLAN hard)"; check "work lane: today's work spend 4.6 (>= 1.5 x 3): closed for the agent too" '[[ "$r" == *" closed" ]]'
+r="$(WORK_USD=2.9 lane PLAN hard)"; check "work lane: today's work spend 2.9 (< 3): open" '[[ "$r" == *" open" ]]'
+r="$(WORK_USD=3 lane PLAN hard)"; check "work lane: today's work spend at the ceiling (3): closed for the agent too, new work and further steps" '[[ "$r" == *" closed" ]]'
 r="$(WORK_USD=unread lane PLAN hard)"; check "work lane: the counter is unreadable: closed (fail closed)" '[[ "$r" == *" closed" ]]'
-r="$(LANE_UNTIL="$past" lane PLAN hard)"; check "work lane on but UNTIL 3 h ago (2 h of grace over): the plan is closed again" '[[ "$r" == *" closed" ]]'
-r="$(LANE_UNTIL="$(date -u -d '-1 hour' +%FT%TZ)" lane PLAN hard)"; check "work lane: a run that started before UNTIL may end within the 2 h of grace (open)" '[[ "$r" == *" open" ]]'
+r="$(LANE_UNTIL="$past" lane PLAN hard)"; check "work lane on but UNTIL 3 h ago: the plan is closed" '[[ "$r" == *" closed" ]]'
+r="$(LANE_UNTIL="$(date -u -d '-1 hour' +%FT%TZ)" lane PLAN hard)"; check "work lane: after UNTIL closed at once, no grace (a cut-off run parks and resumes at the Max reset)" '[[ "$r" == *" closed" ]]'
 r="$(LANE_UNTIL="not-a-date" lane PLAN hard)"; check "work lane on with an unreadable end: closed" '[[ "$r" == *" closed" ]]'
 r="$(CLAUDE_API_WORK=off CLAUDE_API_WORK_UNTIL="$fut" AGY_BLOCKED=1 ca PLAN hard)"; check "work lane off: the plan stays closed whatever UNTIL says" '[[ "$r" == *" closed" ]]'
 r="$(lane REVIEW hard)"; check "work lane on: the review is unaffected (open)" '[[ "$r" == *" open" ]]'
