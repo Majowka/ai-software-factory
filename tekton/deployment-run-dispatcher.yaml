@@ -239,7 +239,7 @@ spec:
             fair_due() { [ "${fair_n:-0}" -ge $(( ${RUN_FAIR_EVERY:-4} - 1 )) ]; }
             fair_count() { if [ -n "${2:-}" ] && [ "$1" = "$2" ]; then fair_n=0; else fair_n=$(( ${fair_n:-0} + 1 )); fi; }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
-            last=""; round=0; gate=""; usage_at=0; go_pct=""; reviews=0; fair_n=0
+            last=""; round="${ROUND_START:-0}"; gate=""; usage_at=0; go_pct=""; reviews=0; fair_n=0
             while :; do
               sleep "$POLL_SECONDS"
               round=$((round + 1))
@@ -487,7 +487,7 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""; ho_held=""; llm_known=0; free_only=0; api_only=0; api_rev=0; api_cifix=0
+              llm_cap=""; llm_why=""; llm_engine=""; ho_held=""; llm_known=0; free_only=0; free_round=0; api_only=0; api_rev=0; api_cifix=0
               # Every paid engine used up: with PLAN_UNAVAILABLE_SKIP=on the issue runs of FREE_DEFAULT_REPOS start on free too (the plan step skips the
               # plan, plan_unavailable_skip in plan-spec.sh; a size L task fails that step and is resumed after the reset)
               plan_skip="$(sed -n 's/^PLAN_UNAVAILABLE_SKIP=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
@@ -681,8 +681,21 @@ spec:
                   echo "claude-api work lane: shut (until=${aw_until:-unset} spent today=${aw_spent:-unreadable} ceiling=${aw_cap:-unset} USD)"
                 fi
               fi
+              # claude-api chosen (api_only) but its work lane shut (ceiling, UNTIL, counter, switch off) while OpenCode free is usable: the code runs would wait for
+              # midnight with a free engine idle (2026-12-31 22:30Z: 6 mm tasks queued for 3 h, free unblocked from 21:37Z). Every second round is then a free round
+              # (free_only: automatic ci-fix on pull requests, which has no plan step; issue runs of the free repositories under PLAN_UNAVAILABLE_SKIP; a descriptive `@ai fix` of a pull request
+              # has a plan step that Free cannot take and fails rc75, so it waits; never while a half-open probe holds the cap, ho_held), the others stay api_only (review, ci-fix),
+              # so neither waits for the other more than one round. Slots and the free egress route are those of the last resort above.
+              if [ "$api_only" = 1 ] && [ "$api_work" = 0 ] && [ $(( round % 2 )) = 0 ] && [ "$llm_known" = 1 ] && [ -z "$ho_held" ] \
+                && [ "$(sed -n 's/^LLM_FREE_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)" != off ] && [[ "$blocked" != *" opencode-free "* ]]; then
+                fslots="$(sed -n 's/^LLM_SLOTS_OPENCODE_FREE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                if [ "${fslots:-0}" -gt 0 ] 2>/dev/null && ! { [ -r /egress/routes.json ] && ! FREE_EGRESS_FIT_FILE=/dev/null free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; }; then
+                  api_only=0; api_rev=0; api_cifix=0; free_only=1; free_round=1; llm_engine=opencode-free; llm_cap="$fslots"
+                  llm_why="claude-api work lane shut, on opencode-free this round: at most ${llm_cap} slots in use (automatic ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; review, triage and the fixes that need a plan wait one round)"
+                fi
+              fi
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --argjson apionly "$api_only" --argjson apirev "$api_rev" --argjson apicifix "$api_cifix" --argjson apiwork "$api_work" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --argjson freeround "$free_round" --argjson apionly "$api_only" --argjson apirev "$api_rev" --argjson apicifix "$api_cifix" --argjson apiwork "$api_work" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
                 --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
@@ -707,6 +720,7 @@ spec:
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))))
                     | select($apionly == 0 or (.review != null and $apirev == 1) or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")) and $apicifix == 1)
                       or ($apiwork == 1 and (.pipe == "pr-comment-agent" or .pipe == "issue-agent" or .pipe == "issue-comment-agent")))
+                    | select($freeround == 0 or .pipe != "pr-comment-agent" or (.name | startswith("pr-ci-fix-")))
                     | select($freeonly == 0 or (.review == null and ((.pipe == "pr-comment-agent"
                         and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free))
                       or (($planskip == "on") and (.pipe == "issue-agent" or .pipe == "issue-comment-agent")
