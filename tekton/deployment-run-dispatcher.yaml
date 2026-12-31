@@ -154,12 +154,21 @@ spec:
             curl_bearer() { local _t="$1" _hf _rc; shift; _hf="$(umask 077; mktemp)" || return 1
               printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
               curl -q -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
-            # api METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
+            # api METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response). Same retry rule as kapi in reconcile.sh:
+            # a GET that got no answer or a 502/503/504 is tried again (API_TRIES attempts, API_RETRY_SLEEP s apart, doubling: 3+6+12 s),
+            # an attempt that hung for more than API_HANG_MAX s (20) is not; writes are never repeated (a repeated PUT/POST could
+            # overwrite a change of someone else). curl prints 000 itself (-w) and exits non-zero: keep its output, never append a second 000
             api() {
-              local method="$1" path="$2" out="$3"; shift 3
-              curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-                -o "$out" -w '%{http_code}' -X "$method" \
-                "https://kubernetes.default.svc${path}" "$@" 2>/dev/null || echo 000
+              local method="$1" path="$2" out="$3" code try=1 wait="${API_RETRY_SLEEP:-3}" tries="${API_TRIES:-4}" t0; shift 3
+              while :; do
+                t0="$SECONDS"
+                code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+                  -o "$out" -w '%{http_code}' -X "$method" "https://kubernetes.default.svc${path}" "$@" 2>/dev/null)" || true
+                code="${code: -3}"; [ "${#code}" = 3 ] || code=000
+                case "$code" in 000|502|503|504) [ "$method" = GET ] && [ "$try" -lt "$tries" ] && [ $(( SECONDS - t0 )) -le "${API_HANG_MAX:-20}" ] || break ;; *) break ;; esac
+                sleep "$wait"; wait=$(( wait * 2 )); try=$(( try + 1 ))
+              done
+              echo "$code"
             }
             # One Lease per task: task_acquire, task_release, task_resume_take, task_leases_load, task_leases_tidy
             source "${TASK_LEASE_SH:-/reconcile/task-lease.sh}"

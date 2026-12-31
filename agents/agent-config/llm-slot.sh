@@ -68,11 +68,30 @@ _llm_on_exit() {
 
 _llm_now() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
 
+# _llm_curl <method> <out file> <max time> <url> [curl args]: prints the HTTP code, 000 when there was no answer. curl prints 000
+# itself (-w) and exits non-zero then: its output is kept and cut to the last 3 characters, never followed by a second 000
+# (that gave "000000", which no caller matched). A GET that got no answer or a 502/503/504 is tried again (LLM_K_TRIES attempts in
+# all, default 3, LLM_K_RETRY_SLEEP seconds apart and doubling: 1+2 s), the API server drops out for 10-30 s now and then; an attempt
+# that hung for more than LLM_K_HANG_MAX seconds (default 5) is not repeated, so a server that never answers costs one call.
+# Writes (POST/PUT/PATCH/DELETE) are never repeated: a repeated PUT could overwrite another holder's change (resourceVersion
+# conflicts are handled by the callers).
+_llm_curl() {
+  local method="$1" out="$2" max="$3" url="$4" code try=1 wait="${LLM_K_RETRY_SLEEP:-1}" tries="${LLM_K_TRIES:-3}" t0; shift 4
+  while :; do
+    t0="$SECONDS"
+    code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' -X "$method" --max-time "$max" \
+      --cacert "$_llm_sa/ca.crt" "$@" "$url" 2>/dev/null)" || true
+    code="${code: -3}"; [ "${#code}" = 3 ] || code=000
+    case "$code" in 000|502|503|504) [ "$method" = GET ] && [ "$try" -lt "$tries" ] && [ $(( SECONDS - t0 )) -le "${LLM_K_HANG_MAX:-5}" ] || break ;; *) break ;; esac
+    sleep "$wait"; wait=$(( wait * 2 )); try=$(( try + 1 ))
+  done
+  echo "$code"
+}
+
 # _llm_k <method> <path below .../leases> [json body]: prints the HTTP code, the body goes to $_llm_out
 _llm_k() {
-  curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$_llm_out" -w '%{http_code}' -X "$1" --max-time 20 --cacert "$_llm_sa/ca.crt" \
-    -H 'Content-Type: application/json' \
-    ${3:+--data "$3"} "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${_llm_ns}/leases$2" 2>/dev/null || echo 000
+  _llm_curl "$1" "$_llm_out" 20 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${_llm_ns}/leases$2" \
+    -H 'Content-Type: application/json' ${3:+--data "$3"}
 }
 
 # _llm_lease <name> <label key> <engine>: JSON of a new lease held by this process
@@ -262,8 +281,7 @@ _llm_block_until_lease() {
   # (mm#8653, 2026-12-20: a plan step called claude-api while the Lease said blocked until 2027-01-01). 3 tries, then it is
   # blocked for LLM_BLOCK_UNREADABLE_SECONDS (600) - not a missing Lease (404), which is "no block".
   for _llm_try in 1 2 3; do
-    code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
-      "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-$1" 2>/dev/null || echo 000)"
+    code="$(_llm_curl GET "$out" 10 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-$1")"
     case "$code" in 200|404) break ;; esac
     [ "$1" = claude-api ] || break
     [ "$_llm_try" -ge 3 ] || sleep "${LLM_BLOCK_RETRY_SLEEP:-1}"
@@ -278,8 +296,7 @@ _llm_block_until_lease() {
   # Read the report too so a task starting during that interval already avoids the just-exhausted egress IP.
   if [[ "$1" = opencode-free || "$1" =~ ^opencode-free-[0-9]+-[0-9]+-[0-9]+-[0-9]+$ ]]; then
     notes_out="$(mktemp)"
-    code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$notes_out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
-      "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" 2>/dev/null || echo 000)"
+    code="$(_llm_curl GET "$notes_out" 10 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue")"
     if [ "$code" = 200 ]; then
       n="$(jq -r --arg k "ai-factory/quota-$1" '[.items[]? | .metadata.annotations[$k] // empty
         | split(" ")[0] | tonumber? // 0] | max // 0' "$notes_out" 2>/dev/null || echo 0)"
@@ -298,8 +315,7 @@ llm_spend_pct() {
   local out code p=0
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { echo 0; return 0; }
   out="$(mktemp)"
-  code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
-    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
+  code="$(_llm_curl GET "$out" 10 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend")"
   [ "$code" = 200 ] && p="$(jq -r '(.metadata.annotations["ai-factory/pct"] // "0") | tonumber? // 0 | floor' "$out" 2>/dev/null || echo 0)"
   rm -f "$out"
   [[ "$p" =~ ^[0-9]+$ ]] || p=0
@@ -321,8 +337,7 @@ llm_pace_score() {
     *) echo 1; return 1 ;;
   esac
   out="$(mktemp)"
-  code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
-    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/$lease" 2>/dev/null || echo 000)"
+  code="$(_llm_curl GET "$out" 10 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/$lease")"
   if [ "$code" != 200 ]; then rm -f "$out"; echo 1; return 1; fi
   if [ "$eng" = opencode ]; then
     read -r v at <<<"$(jq -r '[(.metadata.annotations["ai-factory/pace"] // ""), (.metadata.annotations["ai-factory/pace-at"] // "0")] | join(" ")' "$out" 2>/dev/null)"

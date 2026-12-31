@@ -185,4 +185,44 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_
 PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "base older than the first run must not update: $(cat "$w/posts")" || ok "base older than the first failed run: not updated"
 BW_BRANCH=renovate/x BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a dependency PR of a person must not wait" || ok "base wait: not for a dependency PR of a person"
 BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: an issue-* PR of a person must not wait" || ok "base wait: not for an issue-* PR of a person"
+
+# ci_fix_attempts: a re-run, a pending re-run, a branch refresh and a base wait are not attempts (mm#10240), at most 3 per commit and 6 per pull request; a code attempt always counts
+cm() { printf '{"user":{"type":"Bot"},"body":"%s\\n<!-- factory:ci-fix -->\\nattempt"}' "$1"; }
+FIX="$(cm 'push')"
+RR="$(cm '<!-- factory:ci-rerun aaaaaaa1111 -->')"
+RP="$(cm '<!-- factory:ci-rerun-pending aaaaaaa1111 -->')"
+RF="$(cm '<!-- factory:ci-refresh bbbbbbb2222 -->')"
+RF3="$(cm '<!-- factory:ci-refresh aaaaaaa1111 -->')"
+BW="$(cm '<!-- factory:ci-base-wait ccccccc3333 -->')"
+[ "$(ci_fix_attempts "[$FIX]")" = 1 ] && ok "attempts: a code attempt counts" || fail "attempts: code"
+[ "$(ci_fix_attempts "[$FIX,$RR]")" = 1 ] && ok "attempts: a re-run without a code change is not an attempt (mm#10240: attempt 2 stays free)" || fail "attempts: rerun"
+[ "$(ci_fix_attempts "[$FIX,$RP,$RF,$BW]")" = 1 ] && ok "attempts: pending re-run, branch refresh and base wait are not attempts" || fail "attempts: pending/refresh/base-wait"
+[ "$(ci_fix_attempts "[$RR,$RP,$RF3,$RR]")" = 1 ] && ok "attempts: the fourth re-run-type comment of one commit counts (limit 3 per commit)" || fail "attempts: per-commit limit: $(ci_fix_attempts "[$RR,$RP,$RF3,$RR]")"
+[ "$(ci_fix_attempts "[$RR,$RP,$RF3]")" = 0 ] && ok "attempts: pending, re-run and refresh of one commit are all free" || fail "attempts: one commit sequence"
+[ "$(ci_fix_attempts "[$RR,$RR,$RR,$RR,$(cm '<!-- factory:ci-rerun ddddddd4444 -->')]")" = 1 ] && ok "attempts: the limit is per commit, another commit starts again" || fail "attempts: other commit"
+[ "$(ci_fix_attempts "[$RR,$RR,$RR]" 1)" = 2 ] && ok "attempts: MAX_PER_COMMIT=1 counts the second re-run" || fail "attempts: max 1"
+PRL="[$(for k in 1 2 3 4 5 6 7; do printf '%s,' "$(cm "<!-- factory:ci-refresh ${k}${k}${k}${k}${k}${k}${k} -->")"; done | sed 's/,$//')]"
+[ "$(ci_fix_attempts "$PRL")" = 1 ] && ok "attempts: at most 6 free re-run-type comments per pull request (new commits do not reset it)" || fail "attempts: per-PR limit: $(ci_fix_attempts "$PRL")"
+true 
+[ "$(ci_fix_attempts '[]')" = 0 ] && ok "attempts: no comments, no attempts" || fail "attempts: empty"
+ci_fix_attempts 'not json' >/dev/null && fail "attempts: unreadable JSON must fail" || ok "attempts: unreadable JSON is an error"
+
+# sentinels of the repository (same list as the draft gates): left out of the class decision only while an ordinary check is red (mm 24-31.12: 7 of 15 re-run-only agent runs)
+sd="$(mktemp -d)"; printf '%s\n' '# sentinels' '^CI / (Backend|Frontend)$' '^📊 Quality Gates$' > "$sd/ci-draft-gates--o--r.txt"
+printf '%s\n' "### test-frontend: failure (github-actions)" "npm error code ETIMEDOUT" "### CI / Frontend: failure (github-actions)" "sentinel: test-frontend failed" "### 📊 Quality Gates: failure (github-actions)" "sentinel" > "$w/sn.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_infra "$w/sn.md" && ok "sentinels: an infra job plus its cascading sentinels is infra" || fail "sentinel cascade"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$w/none" ci_report_infra "$w/sn.md" && fail "sentinels: without the list the sentinels decide (code)" || ok "sentinels: without the list the cascade goes to the agent as before"
+printf '%s\n' "### CI / Frontend: failure (github-actions)" "sentinel only" > "$w/sn2.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_infra "$w/sn2.md" && fail "sentinels: a red sentinel alone must go to the agent" || ok "sentinels: a red sentinel on its own goes to the agent"
+printf '%s\n' "### test-frontend: failure (github-actions)" "AssertionError: expected 3 got 4" "### CI / Frontend: failure (github-actions)" "sentinel" > "$w/sn3.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_infra "$w/sn3.md" && fail "sentinels: an ordinary code failure next to a sentinel" || ok "sentinels: an ordinary job with a code error next to a sentinel is code"
+scc() { printf 'report\n' > "$w/k.md"; printf "$1" > "$w/k.checks"; REPO_FULL_NAME=o/r CI_CONFIG_DIR="$sd" ci_report_cancelled "$w/k.md"; }
+scc 'cancelled\ttest-integration\nfailure\tCI / Backend\nfailure\t📊 Quality Gates\n' && ok "sentinels: a cancelled job plus its sentinels is cancelled-only" || fail "sentinel cancelled"
+scc 'failure\tCI / Backend\n' && fail "sentinels: a sentinel alone is not cancelled-only" || ok "sentinels: a sentinel alone is not cancelled-only"
+scc 'cancelled\ttest-integration\nfailure\tUnit\nfailure\tCI / Backend\n' && fail "sentinels: a real failure next to a cancelled job" || ok "sentinels: cancelled plus a real failure is not cancelled-only"
+printf 'cancelled\ttest-integration\nfailure\tCI / Backend\n' > "$w/k.checks"; printf 'report\n' > "$w/k.md"
+REPO_FULL_NAME=o/r CI_CONFIG_DIR="$w/none" ci_report_cancelled "$w/k.md" && fail "sentinels: no list, a failure sentinel is a real failure" || ok "sentinels: without the list a failure sentinel is a real failure"
+# a backslash in the sentinel regex reaches awk unchanged (not as an escape sequence)
+printf '%s\n' "### test-frontend: failure (github-actions)" "npm error code ETIMEDOUT" "### CI v1.2 Frontend: failure (github-actions)" "sentinel" > "$w/sn4.md"
+REPO_FULL_NAME=o/r EMPTY_FIX_SENTINEL_RE='^CI v1\.2 Frontend$' ci_report_infra "$w/sn4.md" && ok "sentinels: a regex with a backslash is matched as written" || fail "sentinel backslash"
 echo "all empty-fix tests passed"

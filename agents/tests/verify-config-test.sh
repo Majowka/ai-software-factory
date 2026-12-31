@@ -56,7 +56,7 @@ print("$SHA:%s:ok" % fc.write_bundle(sys.argv[2], meta, sys.argv[4] or None, [])
 PY
 }
 run_verify() {
-  ( cd "$w" && env REPO_FULL_NAME=Majowka/demo SELF_REVIEW_ROUNDS=1 MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}" REGRESSION_TEST=auto HOME="$w" \
+  ( cd "$w" && env REPO_FULL_NAME=Majowka/demo SELF_REVIEW_ROUNDS="${ROUNDS-1}" MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}" REGRESSION_TEST=auto HOME="$w" \
       FACTORY_CONFIG="${FC:-}" REVIEW_VERDICT="${REVIEW_VERDICT:-VERDICT: ok}" bash "$w/verify.sh" > "$w/step.log" 2>&1 )
 }
 script_ok="echo bundle-script >> $w/ran; echo \"REPO_SHARDS=\${REPO_SHARDS:-unset} args=\$0\" >> $w/build-env; exit 0"
@@ -80,6 +80,13 @@ REVIEW_VERDICT='VERDICT: fix\n1. [major] a.txt:1: wrong. Fix: right' run_verify
 check "fix rounds 0: the self-review ran once" '[ "$(grep -c "^review" "$w/agent-calls")" = 1 ]'
 check "fix rounds 0: no fix round" '! grep -q "^fix" "$w/agent-calls"'
 check "fix rounds 0 + major remark: no-auto-merge" '[ -e "$w/workspace/out/no-auto-merge" ]'
+
+# 2b. two fix rounds (the default): a major remark that stays gets two fixes and a last review that only reports
+setup observe
+ROUNDS= REVIEW_VERDICT='VERDICT: fix\n1. [major] a.txt:1: wrong. Fix: right' run_verify
+check "default rounds: two fix rounds for the review, not a third" 'grep -q "fix them (round 2/2)" "$w/step.log" && ! grep -q "round 3/" "$w/step.log"'
+check "default rounds: a third review only reports" 'grep -q "Self-review round 3" "$w/step.log"'
+check "default rounds + remark left: no-auto-merge" '[ -e "$w/workspace/out/no-auto-merge" ]'
 
 # 3. max_fix_attempts 1 on a red build: one fix attempt, then a red verdict
 setup enforce

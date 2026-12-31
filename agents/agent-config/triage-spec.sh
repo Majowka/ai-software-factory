@@ -23,7 +23,7 @@ Bullets: what a worker might reasonably do but must not in this issue ('Brak.' w
 ### Moduły i pliki
 Bullets: the existing paths to change or extend (and new ones to add), each with a few words on why. Only paths you checked in the repository, or new files marked '(nowy)'.
 ### Kryteria akceptacji
-2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step). End each with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>'. Prefer a test.
+Normally 2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step). When the issue lists its own points, one line for each point (up to 12), none merged or left out (a point left out goes to '### Poza zakresem'); a 'find or check X' point names the value to report. End each with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>'. Prefer a test; 'Not testable' only for what this repository cannot check (hardware measurement, test on production, a person's decision), never for a limit, value or test that can be read in the code.
 ### Zależności
 Bullets: other issues, pull requests, services, migrations, credentials or decisions this needs first ('Brak.' when none).
 ### Rozmiar

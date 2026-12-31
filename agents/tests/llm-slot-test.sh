@@ -11,6 +11,7 @@ key() { cat "$repo_root/agents/agent-config/$1"; }
 key llm-slot.sh > "$w/llm-slot.sh"
 # shellcheck disable=SC1091
 source "$w/llm-slot.sh"
+export LLM_K_RETRY_SLEEP=0
 _llm_k() {
   if [ "$1" = GET ]; then echo "$1 $2" >> "$w/get.log"; cp "$w/slots.json" "$_llm_out"; echo 200; return; fi
   echo "$1 $2 $(jq -c '{h: .spec.holderIdentity, rv: .metadata.resourceVersion}' <<<"${3:-null}")" >> "$w/k.log"; echo '{}' > "$_llm_out"; echo 200
@@ -238,3 +239,20 @@ printf 'CLAUDE_API_SPENT_ENGINE=claude\n' > "$w/routing.env"
 BLK_CODES=200 BLK_BODY="$body200" AGENT_CONFIG_DIR="$w" claude_api_budget_spent 2>/dev/null || fail "claude_api_budget_spent holds with a readable active block"
 unset -f curl
 ok "llm_block_until claude-api: 3 tries, an unreadable Lease blocks it for ~600 s (404 = no block); other engines unchanged; budget_spent stays fail-open"
+
+# --- _llm_curl: a GET that got no answer / 502-504 is repeated, a write never; curl's own 000 is not doubled ---
+ccnt="$w/curl-n"
+curl() { # stub of curl: CC_CODES = space separated codes, one per call (the last repeats); "000" exits 7 like curl with no answer
+  local n; n="$(( $(cat "$ccnt" 2>/dev/null || echo 0) + 1 ))"; echo "$n" > "$ccnt"
+  local c=($CC_CODES) code; code="${c[$(( n > ${#c[@]} ? ${#c[@]} - 1 : n - 1 ))]}"
+  printf '%s' "$code"; [ "$code" != 000 ] || return 7
+}
+cc() { rm -f "$ccnt"; CC_CODES="$1" _llm_curl "$2" "$w/cc.out" 5 http://k8s.invalid/x; }
+[ "$(cc '000 503 200' GET)" = 200 ] && [ "$(cat "$ccnt")" = 3 ] || fail "GET: no answer, 503, then 200 must end in 200 after 3 calls: $(cat "$ccnt")"
+[ "$(cc 000 GET)" = 000 ] && [ "$(cat "$ccnt")" = 3 ] || fail "GET with no answer: exactly 000 (not 000000) after LLM_K_TRIES=3 calls: $(cat "$ccnt")"
+[ "$(cc 503 PUT)" = 503 ] && [ "$(cat "$ccnt")" = 1 ] || fail "PUT must not be repeated"
+[ "$(cc 000 POST)" = 000 ] && [ "$(cat "$ccnt")" = 1 ] || fail "POST with no answer: exactly 000, one call"
+[ "$(cc '404 200' GET)" = 404 ] && [ "$(cat "$ccnt")" = 1 ] || fail "404 is an answer, no repeat"
+[ "$(LLM_K_HANG_MAX=-1 cc '000 200' GET)" = 000 ] && [ "$(cat "$ccnt")" = 1 ] || fail "an attempt that hung longer than LLM_K_HANG_MAX is not repeated"
+unset -f curl
+ok "_llm_curl: GET repeated on 000/502-504 (3 calls at most), writes and hung attempts not, 000 printed once"

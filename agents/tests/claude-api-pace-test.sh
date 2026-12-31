@@ -20,6 +20,7 @@ chmod +x "$w/bin/curl"; export PATH="$w/bin:$PATH"
 awk '/^llm_pace_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/fn.sh"
 awk '/^llm_pace_zero\(\) \{/ { print }' "$cm/llm-slot.sh" >> "$w/fn.sh"
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/fn.sh"
+awk '/^_llm_curl\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/fn.sh"
 cp "$cm/engine_pace.py" "$w/cfg/engine_pace.py"
 today="$(date -u +%F)"
 lease() { # <limit> <spent> <today's spend>
