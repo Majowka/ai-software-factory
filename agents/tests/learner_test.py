@@ -594,5 +594,43 @@ class Candidates(unittest.TestCase):
         self.assertIn("ci/mygate", out.getvalue())
 
 
+class TokenReport(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 31, 12, 0, tzinfo=dt.timezone.utc)
+
+    def run_entry(self, number, hours, agents, size="m"):
+        f = (self.NOW - dt.timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+        return e(number=number, finished=f, uid=f"u{number}-{hours}", size=size, result="succeeded", agents=agents)
+
+    def stats(self, es):
+        import tokens_report
+        return tokens_report, tokens_report.token_stats(es, self.NOW, L.task_keys(es), L._finished)
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "learner"))
+
+    def test_engine_step_size_repeat_and_malicious_names(self):
+        go = lambda task, t, **kw: {"task": task, "ran": ["opencode-go/x"], "tok": {"t": t}, **kw}
+        es = [self.run_entry(1, 5, [go("plan", 2_000_000), {"task": "implement", "ran": ["opencode-free/x"], "tok": {"t": 1_000_000}}]),
+              self.run_entry(1, 2, [go("plan", 3_000_000, tools={"out_chars": {"lsp": 900, "read": 100}, "reads": [{"f": "/a/b.py", "n": 4}]})]),
+              self.run_entry(2, 1, [{"task": "x y<!--@z", "ran": ["claude-sonnet"], "tok": {"t": 500_000}}], size=None),
+              self.run_entry(3, 100, [go("plan", 9_000_000)])]  # older than 24 h: only in the trend
+        tr, s = self.stats(es)
+        self.assertEqual(s["total"], 6_500_000)
+        top = s["rows"][0]
+        self.assertEqual((top["engine"], top["step"], top["size"], top["n"], top["sum"]), ("go", "plan", "m", 2, 5_000_000))
+        self.assertEqual(s["repeat_total"], 3_000_000)  # the second plan of o/r#1
+        self.assertEqual(s["out_chars"], {"lsp": 900, "read": 100})
+        self.assertEqual(s["reads"], {"/a/b.py": 3})
+        out = tr.render_tokens(s, TODAY, L.safe)
+        self.assertNotIn("<!--", out)
+        self.assertNotIn("@", out)
+        self.assertIn("| go | plan | m | 2 | 5.0 |", out)
+        self.assertIn("lsp 90%", out)
+
+    def test_empty(self):
+        tr, s = self.stats([e(finished="2026-12-31T11:00:00Z", agents=[{"task": "plan", "ran": ["claude"]}])])
+        self.assertIn("Brak linii", tr.render_tokens(s, TODAY, L.safe))
+
+
 if __name__ == "__main__":
     unittest.main()

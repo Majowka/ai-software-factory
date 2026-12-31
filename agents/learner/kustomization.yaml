@@ -13,3 +13,4 @@ configMapGenerator:
       - scores_summary.py
       - no_change_summary.py
       - budget.py
+      - tokens_report.py
