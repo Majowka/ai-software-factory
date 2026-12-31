@@ -180,6 +180,13 @@ repo_regex() {
 # cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, the same file as ci-failures.sh / empty_fix_rerun)
 cancel_ok_regex() { repo_regex ci-cancel-ok "$1"; }
 
+# draft_unlisted_failures REPO CHECKS_JSON: the failed checks that are not on the draft-gate list of the repository, comma separated (all of them without a list)
+draft_unlisted_failures() {
+  local rx
+  rx="$(repo_regex ci-draft-gates "$1")"; [ -n "$rx" ] || rx='^$.^'
+  jq -r --arg rx "$rx" '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) | (.name // "") | select(test($rx) | not)] | unique | join(", ")' <<<"$2" 2>/dev/null
+}
+
 # draft_only_gates REPO CHECKS_JSON: succeeds when something failed and EVERY failed check is a draft gate of the repository (ci-draft-gates--<owner>--<repo>.txt:
 # checks that fail closed on a draft pull request by design, mm#10133). Without the file nothing is a draft gate, so a draft keeps its fix run.
 draft_only_gates() {
@@ -399,55 +406,6 @@ stall_pr() {
   stall_emit green-no-review "$repo" "$n" "$sha" "$green_at" "$now" "green CI, no review of this commit and no review comment of the factory (term ${STALL_REVIEW_MIN} min)"
 }
 
-# own_diff_sig REPO BASE SHA: a signature of the pull request's OWN change at SHA: the three-dot diff BASE...SHA (file names and patches without the @@ line numbers, which a
-# merge of the base branch shifts). A merge of develop into the branch leaves it unchanged, new code changes it. Empty = unreadable (compare refused, commit gone).
-own_diff_sig() {
-  gh_to api --paginate "repos/$1/compare/$2...$3?per_page=100" 2>/dev/null \
-    | jq -s -r '[.[].files[]? | [.filename, ((.patch // .sha // "") | split("\n") | map(select(startswith("@@") | not)) | join("\n"))]] | if length == 0 then empty else tojson end' 2>/dev/null \
-    | sha256sum | cut -c1-24
-}
-
-# rereview_send REPO N SHA: the event factory_review for the head (review-gate.sh rereview_after_push: factory configuration, drafts, limits of the dispatcher); the tests replace it
-rereview_send() {
-  ( export REPO_FULL_NAME="$1"; export REVIEW_FOR=""; # shellcheck disable=SC1091
-    source "${AGENT_CONFIG_DIR:-/config}/review-gate.sh" && rereview_after_push "https://github.com/$1/pull/$2" "$3" )
-}
-
-# rereview_stale_head REPO PR_JSON CHECKS COMMENTS NOW: a green factory pull request (issue-*, author SWEEP_BOT) whose head has no review although its code was never reviewed gets
-# one (mm#10187, 2026-12-30: review of 207a499 waited for CI and was replaced by two merges of develop made through update-branch, which the relay does not forward for a
-# bot's pull request, and no head was reviewed for 2 h). The head counts as reviewed when a review of the factory exists for it, a factory review comment came after the green,
-# or the LAST reviewed commit has the same own change (own_diff_sig): a merge of develop alone never starts another review of the same diff. At most REREVIEW_MAX per tick,
-# only after REREVIEW_MIN_MIN minutes of green (the normal path has had its chance); the dispatcher still keeps one run per pull request and commit and its daily limit.
-# REREVIEW_STALE=off turns it off; DRY_RUN only logs.
-REREVIEW_DONE=0
-rereview_stale_head() {
-  local repo="$1" pr="$2" checks="$3" comments="$4" now="$5" n sha branch author draft labels base green_at reviews last_sha sig_head sig_last
-  [ "${REREVIEW_STALE:-on}" = off ] && return 0
-  n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; author="$(jq -r '.author // ""' <<<"$pr")"
-  base="$(jq -r '.base // ""' <<<"$pr")"; draft="$(jq -r '.draft // false' <<<"$pr")"; labels="$(jq -c '.labels // []' <<<"$pr")"
-  case "$branch" in issue-*) ;; *) return 0 ;; esac
-  [ "$author" = "$SWEEP_BOT" ] && [ "$draft" != true ] && [ -n "$base" ] || return 0
-  jq -e 'any(.[]; . == "ai:needs-human" or . == "ai:working" or . == "ai:done" or . == "ai:backlog")' <<<"$labels" >/dev/null && return 0
-  green_at="$(checks_green "$checks" "$(cancel_ok_regex "$repo")")"
-  [ -n "$green_at" ] && [ $(( now - $(date -d "$green_at" +%s) )) -gt $(( ${REREVIEW_MIN_MIN:-10} * 60 )) ] || return 0
-  jq -e --arg bot "$SWEEP_BOT" --arg since "$green_at" '[.[] | select(.user.login == $bot and .created_at >= $since and ((.body // "") | contains("<!-- factory:review")))] | length > 0' <<<"$comments" >/dev/null && return 0
-  reviews="$(gh_to api --paginate "repos/${repo}/pulls/${n}/reviews?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
-  jq -e --arg sha "$sha" '[.[] | select(.commit_id == $sha)] | length > 0' <<<"$reviews" >/dev/null && return 0
-  # the newest review of the factory (any commit): the diff it saw
-  last_sha="$(jq -r --arg bot "$SWEEP_BOT" '[.[] | select(.user.login == $bot and (.commit_id // "") != "")] | sort_by(.submitted_at) | last | .commit_id // empty' <<<"$reviews")"
-  if [ -n "$last_sha" ]; then
-    sig_head="$(own_diff_sig "$repo" "$base" "$sha")"; sig_last="$(own_diff_sig "$repo" "$base" "$last_sha")"
-    if [ -n "$sig_head" ] && [ "$sig_head" = "$sig_last" ]; then
-      log "$repo#$n: head ${sha:0:7} has no review of its own, but its change is the one reviewed at ${last_sha:0:7} (only the base merged in): no new review"; return 0
-    fi
-  fi
-  if [ "$REREVIEW_DONE" -ge "${REREVIEW_MAX:-2}" ]; then log "$repo#$n: head ${sha:0:7} was never reviewed, over REREVIEW_MAX: next tick"; return 0; fi
-  if [ "$DRY_RUN" = true ]; then log "$repo#$n: would request the review of ${sha:0:7} (green since $green_at, ${last_sha:+last reviewed ${last_sha:0:7}, }code changed)"; REREVIEW_DONE=$((REREVIEW_DONE + 1)); return 0; fi
-  log "$repo#$n: head ${sha:0:7} green since $green_at, never reviewed (${last_sha:+last reviewed ${last_sha:0:7}, }code changed): requesting the review"
-  rereview_send "$repo" "$n" "$sha" || log "$repo#$n: the review request failed" >&2
-  REREVIEW_DONE=$((REREVIEW_DONE + 1))
-}
-
 # stall_rel N PRS: the numbers that belong to the item N: itself, the factory pull requests of an issue (issue-<n>-*), and for a pull request the issue of its branch and its sibling pull requests
 stall_rel() {
   jq -c --argjson n "$1" '([.[] | select(.n == $n) | .branch | capture("^issue-(?<k>[0-9]+)-")? | .k | tonumber] | first) as $k
@@ -574,7 +532,6 @@ sweep_repo() {
     red_all="$(red_settled "$checks")"
     comments="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { STALL_COMPLETE=false; log "$repo#$n: cannot read comments" >&2; continue; }
     stall_pr "$repo" "$pr" "$checks" "$comments" "$now"
-    rereview_stale_head "$repo" "$pr" "$checks" "$comments" "$now"
     # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait, whatever the
     # red state (a dependency PR with a running check, a CI that settled only as cancelled): the 2 h limit must fire in every case
     if pending_at="$(rerun_pending "$comments" "$sha")"; then
@@ -639,6 +596,11 @@ sweep_repo() {
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
+    # A draft whose fix run is about to start: name the failed checks that are not on the draft-gate list, so a new gate of the repository shows up in the log (mm#10225, 2026-12-30:
+    # three gates were missing from the list and the run ended "all failed checks are draft-only gates"). The check runs carry no text that tells a gate apart (annotations: "exit code 1").
+    if [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
+      log "$repo#$n: WARN draft pull request gets a fix run, failed checks outside the draft-gate list: $(draft_unlisted_failures "$repo" "$checks")"
+    fi
     failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
     created_at="$(first_failed_run_created "$repo" "$sha")"; [ -z "$created_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
     # the branch is written only for the bots the sweep serves (Tekton enforced the same boundary for the fix run): a person's branch named renovate/* is not touched
