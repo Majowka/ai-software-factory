@@ -862,7 +862,7 @@ spec:
                       rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
                     fi
                     # REQUIRE_FIT: without any reading of the nodes (the file of the last good one stays) nothing is pinned: a pool whose nodes are all cordoned must not get a run
-                    route="$(FREE_EGRESS_REQUIRE_FIT=1 free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
+                    route="$(FREE_EGRESS_REQUIRE_FIT="${FREE_EGRESS_REQUIRE_FIT:-1}" free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
                     if [ -n "$route" ]; then
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
