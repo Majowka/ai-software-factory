@@ -840,7 +840,7 @@ spec:
                   if [ -r /egress/routes.json ]; then
                     if [ -z "$fit_loaded" ]; then
                       # Free CPU per node (allocatable minus pod requests) for the choice: a group whose nodes cannot take a run pod is skipped.
-                      # Read-only (nodes: ClusterRole run-dispatcher-capacity, pods: Role per namespace; list only), 10 s each; not readable or not parsable: no file, every group counts as fitting.
+                      # Read-only (nodes: ClusterRole run-dispatcher-capacity, pods: Role per namespace; list only), 10 s each; not readable or not parsable: the last good file stays, without one nothing is pinned (FREE_EGRESS_REQUIRE_FIT).
                       fit_loaded=1
                       fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json --max-time 10)"
                       # pods of the namespaces that carry run load (Role per namespace, list only): this one and the runners namespace
@@ -861,7 +861,8 @@ spec:
                       fi
                       rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
                     fi
-                    route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
+                    # REQUIRE_FIT: without any reading of the nodes (the file of the last good one stays) nothing is pinned: a pool whose nodes are all cordoned must not get a run
+                    route="$(FREE_EGRESS_REQUIRE_FIT=1 free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
                     if [ -n "$route" ]; then
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"

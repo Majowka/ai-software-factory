@@ -11,6 +11,11 @@
 # not exist any more. The node is noted every tick from the pods that mount the claim (stranded_note): the earlier pods are deleted by
 # the pod garbage collector once the node is gone, and a pod without a workspace (authorize) may run elsewhere. Then the run is created again as <base>-resume<n> (waiting; same spec,
 # labels ai-factory/failure-class=stranded) and the stranded run is cancelled. At most STRANDED_MAX (3) such resumes per chain.
+# The same loop also frees a run whose FIRST pods cannot be scheduled because of the node affinity written at its start (Free egress pinning,
+# e.g. `pool In [kamil-poc]` while every node of the pool is cordoned or NotReady, 2026-12-31): a Pending pod unscheduled for STRANDED_MINUTES
+# with "didn't match Pod's node affinity/selector", of a run that has not bound a volume yet (no ai-factory/volume-node-* annotation: nothing
+# was written, nothing is lost). It is created again WITHOUT the pod-template affinity, the expected egress IP and the egress annotation, so the dispatcher
+# chooses the route again, and the old run is cancelled (failure-class unrouted, same STRANDED_MAX per chain).
 # Switch `stranded` (mode.sh): off | observe | enforce; observe logs once per run what it would do and writes nothing but the
 # volume-node annotation of stranded_note (metadata the detection reads; it changes no behaviour of the run). Needs only what run-dispatcher
 # already has: pods list, nodes list (ClusterRole run-dispatcher-capacity), pipelineruns get / create / patch. No Role change.
@@ -73,12 +78,32 @@ stranded_find() {
   done < "$d/cand.txt" | sort -u
 }
 
+# unrouted_find: lines "<run> <pod> unrouted" of the runs whose first pod waits for a node its affinity names, and that bound no volume yet
+unrouted_find() {
+  local d="$STRANDED_DIR" code run pod
+  [ -s "$d/pending.json" ] || return 0
+  jq -r --argjson min "${STRANDED_MINUTES:-10}" '.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] != null)
+    | (.status.conditions // [] | map(select(.type == "PodScheduled" and .status == "False")) | first) as $c
+    | select($c != null and (($c.message // "") | contains("node affinity/selector"))
+      and ((.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // []) | length > 0)
+      and ((now - (($c.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601? // now)) > ($min * 60)))
+    | "\(.metadata.labels["tekton.dev/pipelineRun"]) \(.metadata.name)"' "$d/pending.json" 2>/dev/null | sort -u > "$d/ucand.txt" || return 0
+  while read -r run pod; do
+    code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns/${run}" "$d/run-note.json" --max-time 20)"
+    [ "${code: -3}" = 200 ] || continue
+    # a volume noted on the run means a step already ran (its work is on that node): not for this path
+    jq -e '[.metadata.annotations // {} | keys[] | select(startswith("ai-factory/volume-node-"))] | length == 0' "$d/run-note.json" >/dev/null 2>&1 || continue
+    echo "$run $pod unrouted"
+  done < "$d/ucand.txt" | sort -u
+}
+
 # stranded_tick
 stranded_tick() {
   local m d="$STRANDED_DIR" runs_path="/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns"
   m="$(mode stranded)"; [ "$m" != off ] || return 0
   stranded_note
   stranded_find > "$d/found.txt" 2>/dev/null || return 0
+  unrouted_find >> "$d/found.txt" 2>/dev/null || true
   [ -s "$d/found.txt" ] || return 0
   local run pod node base cur new code
   while read -r run pod node; do
@@ -96,21 +121,25 @@ stranded_tick() {
       continue
     fi
     new="$(resume_fit "${base}-resume$((cur + 1))")"
+    local cls=stranded why="its volume is on node ${node}, which no longer exists"
+    [ "$node" != unrouted ] || { cls=unrouted; why="its node affinity (Free egress pinning) matches no schedulable node; the route is chosen again"; }
     if [ "$m" != enforce ]; then
       grep -qxF "obs $run" "$d/seen.txt" 2>/dev/null && continue
       echo "obs $run" >> "$d/seen.txt"
-      echo "$(date -u +%FT%TZ) factory.stranded {\"run\":\"${run}\",\"pod\":\"${pod}\",\"node\":\"${node}\",\"mode\":\"observe\"}"
-      echo "$(date -u +%FT%TZ) observe: would cancel ${run} (pod ${pod} cannot be scheduled: its volume is on node ${node}, which no longer exists) and create ${new}"
+      echo "$(date -u +%FT%TZ) factory.stranded {\"run\":\"${run}\",\"pod\":\"${pod}\",\"node\":\"${node}\",\"class\":\"${cls}\",\"mode\":\"observe\"}"
+      echo "$(date -u +%FT%TZ) observe: would cancel ${run} (pod ${pod} cannot be scheduled: ${why}) and create ${new}"
       continue
     fi
-    jq -c --arg n "$new" --arg a "$((cur + 1))" --arg m "${STRANDED_MAX:-3}" '{apiVersion, kind,
+    jq -c --arg n "$new" --arg a "$((cur + 1))" --arg m "${STRANDED_MAX:-3}" --arg cls "$cls" '{apiVersion, kind,
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
-          | . + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": "stranded"}),
+          | . + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $cls}),
         annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end))},
-      spec: (.spec | .status = "PipelineRunPending")}' "$d/orig.json" > "$d/new.json" || continue
+      spec: (.spec | .status = "PipelineRunPending"
+        | if $cls == "unrouted" then del(.taskRunTemplate.podTemplate.affinity)
+            | .taskRunTemplate.podTemplate.env |= (if . == null then null else map(select(.name != "OPENCODE_FREE_EXPECTED_EGRESS_IP")) end) else . end)}' "$d/orig.json" > "$d/new.json" || continue
     # the new run first (waiting, the dispatcher starts it once the old one is finished), then the old one is cancelled:
     # the task never has a moment without a run (the mirror would label it needs-human at once)
     code="$(api POST "${runs_path}" "$d/created.json" -H 'Content-Type: application/json' --data @"$d/new.json")"
@@ -119,9 +148,9 @@ stranded_tick() {
       *) echo "$(date -u +%FT%TZ) stranded: could not create ${new} (HTTP ${code}), ${run} is left, tried again next tick" >&2; continue ;;
     esac
     code="$(api PATCH "${runs_path}/${run}" "$d/cancel.json" -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"Cancelled"}}')"
-    echo "$(date -u +%FT%TZ) factory.stranded {\"run\":\"${run}\",\"pod\":\"${pod}\",\"node\":\"${node}\",\"new\":\"${new}\",\"mode\":\"enforce\"}"
+    echo "$(date -u +%FT%TZ) factory.stranded {\"run\":\"${run}\",\"pod\":\"${pod}\",\"node\":\"${node}\",\"class\":\"${cls}\",\"new\":\"${new}\",\"mode\":\"enforce\"}"
     if [ "${code: -3}" = 200 ]; then
-      echo "$(date -u +%FT%TZ) stranded: cancelled ${run} (pod ${pod} cannot be scheduled: its volume is on node ${node}, which no longer exists), created ${new}"
+      echo "$(date -u +%FT%TZ) stranded: cancelled ${run} (pod ${pod} cannot be scheduled: ${why}), created ${new}"
     else
       echo "$(date -u +%FT%TZ) stranded: created ${new} but could not cancel ${run} (HTTP ${code}), tried again next tick" >&2
     fi
