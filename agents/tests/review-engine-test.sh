@@ -308,11 +308,22 @@ route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"
 cat > "$w/routes.json" <<'JSON'
 {"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["a","b"]}]},{"ip":"198.51.100.3","priority":8,"matchExpressions":[{"key":"pool","operator":"In","values":["p"]}]}]}
 JSON
-printf '{"a":1850,"b":1850}' > "$w/fit.json"
+printf '{"a":1850,"b":1850,"pool:p":8000}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":1}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "two hosts with room for one run pod each leave a free slot after one start in this round, got $route"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":2}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.3 ] || fail "a group whose slots are used up in this round should give way to the pool, got $route"
+# a group without a live node is never chosen, a full group can wait; with no live group nothing is chosen (the run starts unpinned)
+printf '{"a":1850,"b":1850}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":2}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "a full group should be kept over a pool without a live node, got $route"
+[ "$(jq -r '.table[] | select(.ip == "198.51.100.3") | .alive' <<<"$route")" = false ] || fail "the table should mark the pool without a live node, got $route"
+printf '{"zzz":4000}' > "$w/fit.json"
+if route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000 2>/dev/null)"; then fail "with no live group nothing should be chosen, got $route"; fi
+printf '{}' > "$w/fit.json"
+route="$(FREE_EGRESS_REQUIRE_FIT=1 free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000 2>/dev/null)" && fail "FREE_EGRESS_REQUIRE_FIT=1 without a reading should choose nothing, got $route"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)" || fail "without FREE_EGRESS_REQUIRE_FIT an unknown capacity still leaves the choice to the load weighting"
+ok "free route selection: groups without a live node are never chosen, no live group or no reading (required) means no pin"
 unset FREE_EGRESS_FIT_FILE
 ok "free egress choice skips groups without free CPU, keeps pools, and never stalls"
 unset FREE_EGRESS_ROUTES_FILE

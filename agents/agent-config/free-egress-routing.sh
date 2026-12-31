@@ -41,6 +41,8 @@ free_egress_select() {
   local fit='{}'
   [ ! -s "${FREE_EGRESS_FIT_FILE:-/tmp/egress-fit.json}" ] || fit="$(jq -c . "${FREE_EGRESS_FIT_FILE:-/tmp/egress-fit.json}" 2>/dev/null)" || fit='{}'
   [ -n "$fit" ] || fit='{}'
+  # FREE_EGRESS_REQUIRE_FIT=1 (the dispatcher): without any reading of the nodes (the last good one is kept in the file) no group is chosen, the run starts unpinned
+  [ "$fit" != '{}' ] || [ "${FREE_EGRESS_REQUIRE_FIT:-}" != 1 ] || { echo "no node capacity reading, Free egress pinning skipped" >&2; return 1; }
   jq -cn --slurpfile config "${FREE_EGRESS_ROUTES_FILE:-/egress/routes.json}" --slurpfile leases "$leases" \
     --slurpfile notes "$notes" --slurpfile runs "$runs" --argjson added "$added" --argjson now "$now" \
     --argjson fit "$fit" --argjson need "${FREE_EGRESS_NEED_MCPU:-1200}" --argjson reserve "${FREE_EGRESS_RESERVE_MCPU:-350}" '
@@ -60,16 +62,26 @@ free_egress_select() {
               | if ($h | length) > 0 then ([$h[] | ((($fit[.] // 0) - $reserve) / $need | floor | if . < 0 then 0 else . end)] | add) > ($added[$g.ip] // 0)
                 elif ($pl | length) > 0 then ((([$pl[] | ($fit["pool:" + .] // 0)] | add) - $reserve) / $need | floor) > ($added[$g.ip] // 0)
                 else true end)),
+           # alive: some node of the group is Ready and schedulable (a group that is only FULL can wait, one without a live node never gets a pod);
+           # an unknown reading (no fit) leaves every group alive
+           alive: (($fit | length) == 0 or ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $h
+              | [$g.matchExpressions[]? | select(.key == "pool" and .operator == "In") | .values[]] as $pl
+              | if ($h | length) > 0 then any($h[]; $fit[.] != null)
+                elif ($pl | length) > 0 then any($pl[]; $fit["pool:" + .] != null)
+                else true end)),
            blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
     | if length == 0 then error("no configured OpenCode Free egress groups") else
         . as $all
         | [ .[] | select(.blocked | not) ]
         | if length == 0 then error("all OpenCode Free egress groups are quota-blocked") else
+          [ .[] | select(.alive) ]
+          | if length == 0 then error("no OpenCode Free egress group has a live node") else
             # A group without a node that has the CPU for a run pod is skipped; when none has it (or the capacity is unknown) the choice is as before
             (if any(.[]; .fits) then [ .[] | select(.fits) ] else . end)
             | sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0]
             | {ip, matchExpressions,
-               table: [$all[] | {ip, load, nodes, priority, fits, blocked, until}]}
+               table: [$all[] | {ip, load, nodes, priority, fits, alive, blocked, until}]}
+          end
           end
       end'
 }
