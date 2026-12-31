@@ -549,7 +549,7 @@ spec:
                     # 2026-12-19: 25 runs waited from 17:14Z although the free model was available.
                     fslots="$(sed -n 's/^LLM_SLOTS_OPENCODE_FREE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     if [ "${fslots:-0}" -gt 0 ] 2>/dev/null; then
-                      if [ -r /egress/routes.json ] && ! free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; then
+                      if [ -r /egress/routes.json ] && ! FREE_EGRESS_FIT_FILE=/dev/null free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; then
                         echo "$(date -u +%FT%TZ) LLM: opencode-free has no free egress route (every IP blocked)" >&2
                       else
                         use_fb=opencode-free; free_only=1

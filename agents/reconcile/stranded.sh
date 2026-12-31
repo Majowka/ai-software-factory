@@ -97,6 +97,8 @@ unrouted_find() {
     [ "${code: -3}" = 200 ] || continue
     # a volume noted on the run means a step already ran (its work is on that node): not for this path
     jq -e '[.metadata.annotations // {} | keys[] | select(startswith("ai-factory/volume-node-"))] | length == 0' "$d/run-note.json" >/dev/null 2>&1 || continue
+    # nor one of whose pods already ran on a node with a workspace volume (the pod list of stranded_note)
+    jq -e --arg r "$run" '[.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] == $r and (.spec.nodeName // "") != "") | .spec.volumes[]? | select(.persistentVolumeClaim != null)] | length == 0' "$d/all-pods.json" >/dev/null 2>&1 || continue
     echo "$run $pod unrouted"
   done < "$d/ucand.txt" | sort -u
 }
