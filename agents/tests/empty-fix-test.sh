@@ -185,4 +185,25 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_
 PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "base older than the first run must not update: $(cat "$w/posts")" || ok "base older than the first failed run: not updated"
 BW_BRANCH=renovate/x BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a dependency PR of a person must not wait" || ok "base wait: not for a dependency PR of a person"
 BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: an issue-* PR of a person must not wait" || ok "base wait: not for an issue-* PR of a person"
+
+# ci_fix_attempts: a re-run, a pending re-run, a branch refresh and a base wait are not attempts (mm#10240), at most 3 per commit and 6 per pull request; a code attempt always counts
+cm() { printf '{"user":{"type":"Bot"},"body":"%s\\n<!-- factory:ci-fix -->\\nattempt"}' "$1"; }
+FIX="$(cm 'push')"
+RR="$(cm '<!-- factory:ci-rerun aaaaaaa1111 -->')"
+RP="$(cm '<!-- factory:ci-rerun-pending aaaaaaa1111 -->')"
+RF="$(cm '<!-- factory:ci-refresh bbbbbbb2222 -->')"
+RF3="$(cm '<!-- factory:ci-refresh aaaaaaa1111 -->')"
+BW="$(cm '<!-- factory:ci-base-wait ccccccc3333 -->')"
+[ "$(ci_fix_attempts "[$FIX]")" = 1 ] && ok "attempts: a code attempt counts" || fail "attempts: code"
+[ "$(ci_fix_attempts "[$FIX,$RR]")" = 1 ] && ok "attempts: a re-run without a code change is not an attempt (mm#10240: attempt 2 stays free)" || fail "attempts: rerun"
+[ "$(ci_fix_attempts "[$FIX,$RP,$RF,$BW]")" = 1 ] && ok "attempts: pending re-run, branch refresh and base wait are not attempts" || fail "attempts: pending/refresh/base-wait"
+[ "$(ci_fix_attempts "[$RR,$RP,$RF3,$RR]")" = 1 ] && ok "attempts: the fourth re-run-type comment of one commit counts (limit 3 per commit)" || fail "attempts: per-commit limit: $(ci_fix_attempts "[$RR,$RP,$RF3,$RR]")"
+[ "$(ci_fix_attempts "[$RR,$RP,$RF3]")" = 0 ] && ok "attempts: pending, re-run and refresh of one commit are all free" || fail "attempts: one commit sequence"
+[ "$(ci_fix_attempts "[$RR,$RR,$RR,$RR,$(cm '<!-- factory:ci-rerun ddddddd4444 -->')]")" = 1 ] && ok "attempts: the limit is per commit, another commit starts again" || fail "attempts: other commit"
+[ "$(ci_fix_attempts "[$RR,$RR,$RR]" 1)" = 2 ] && ok "attempts: MAX_PER_COMMIT=1 counts the second re-run" || fail "attempts: max 1"
+PRL="[$(for k in 1 2 3 4 5 6 7; do printf '%s,' "$(cm "<!-- factory:ci-refresh ${k}${k}${k}${k}${k}${k}${k} -->")"; done | sed 's/,$//')]"
+[ "$(ci_fix_attempts "$PRL")" = 1 ] && ok "attempts: at most 6 free re-run-type comments per pull request (new commits do not reset it)" || fail "attempts: per-PR limit: $(ci_fix_attempts "$PRL")"
+true 
+[ "$(ci_fix_attempts '[]')" = 0 ] && ok "attempts: no comments, no attempts" || fail "attempts: empty"
+ci_fix_attempts 'not json' >/dev/null && fail "attempts: unreadable JSON must fail" || ok "attempts: unreadable JSON is an error"
 echo "all empty-fix tests passed"
