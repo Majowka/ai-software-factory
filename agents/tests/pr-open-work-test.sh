@@ -116,4 +116,18 @@ rm -f "$w/out.md.error"; run
 [ "$(jq -c '[.[]|[.id,.path,.line]]' "$w/out.md.threads.json")" = '[["T1","src/a.py",90],["T2","docs/o.md",7],["T3","src/a.py",2]]' ] && ok "relocated threads carry the original path and line, plain threads keep theirs" || bad "original location: $(cat "$w/out.md.threads.json")"
 grep -q "more than 100 threads" "$w/out.md.error" && [ "$(jq length "$w/out.md.threads.json")" = 3 ] && ok "more than 100 threads: first page kept for the fixer, read marked incomplete" || bad "pagination marker"
 
+# 9. `@ai fix <text>`: threads only (OPEN_WORK_THREADS_ONLY=1), the review body is not taken; wired in the pipeline with the scope rule
+cat > "$FIX/threads.json" <<'J'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+ {"id":"PRRT_a","isResolved":false,"isOutdated":false,"path":"a/b.go","line":12,"originalLine":12,"comments":{"nodes":[{"author":{"login":"dev"},"body":"nil check"}]}}]}}}}}
+J
+cat > "$FIX/reviews.json" <<'J'
+[{"user":{"login":"klaudiuszai[bot]"},"state":"CHANGES_REQUESTED","body":"Blocker: lock leak","submitted_at":"2026-12-06T10:00:00Z"}]
+J
+run; grep -q 'Latest review that requests changes' "$w/out.md" && ok "bare fix: thread and review body" || bad "bare fix report"
+OPEN_WORK_THREADS_ONLY=1 run; grep -q 'thread PRRT_a' "$w/out.md" && ! grep -q 'lock leak' "$w/out.md" && jq -e 'length == 1' "$w/out.md.threads.json" >/dev/null && ok "text fix: the thread, not the review body; threads.json for the replies" || bad "text fix report"
+echo '[]' > "$FIX/threads.json"
+OPEN_WORK_THREADS_ONLY=1 run; [ ! -s "$w/out.md" ] && ok "text fix with no threads: empty report (a review body alone is not work for it)" || bad "text fix empty"
+grep -qF 'OPEN_WORK_THREADS_ONLY=1 bash /config/pr-open-work.sh' "$p" && grep -qF "The comment of \${COMMENT_AUTHOR} decides what you do and has priority over the threads" "$p" && grep -qF 'do not write a reply for them: they stay open' "$p" && ok "pipeline: text fix reads the threads; the person's text has priority and may narrow the scope" || bad "text fix wiring"
+
 [ "$fail" = 0 ] && echo "all ok" || exit 1
