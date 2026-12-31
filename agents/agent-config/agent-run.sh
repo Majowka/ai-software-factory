@@ -1081,6 +1081,9 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
     model="${fc_model_claude:-$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")}"
     # the work lane (plan / implement / fix on claude-api while the other engines are used up): Haiku only, whatever the model of the task would be
     if [ -n "$work_lane_run" ]; then model=haiku; fi
+    # review extra (routing.env CLAUDE_API_REVIEW_*): an independent review that runs only because the pace was lifted above 0 (score 0.05, llm_pace_score) is by Sonnet,
+    # not by the model of the implementation (a Haiku review of Haiku code); the self-review of verify-build keeps its own model
+    if [ "$task" = REVIEW ] && [ "${AGENT_ROUTE_TAG:-}" != SELF ] && [ "$(llm_pace_score claude-api 2>/dev/null || true)" = 0.05 ]; then model=sonnet; fi
   else
     model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
   fi

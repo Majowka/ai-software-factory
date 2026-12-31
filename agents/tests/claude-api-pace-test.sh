@@ -112,6 +112,7 @@ rex "not-a-date" 10.5; lease 100 20 6.5; check "review extra with an unreadable 
 rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5USD; lease 100 20 6.5; check "review extra with ceiling 10.5USD (not a number): shut" '[ "$(score claude-api)" = 0.0000 ]'
 rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5; lease 100 20 1; check "review extra does not touch a pace above 0" '[ "$(score claude-api)" = 1.0000 ]'
 pcfg
+check "review extra: run_claude takes Sonnet for an independent review at the lifted pace (score 0.05), not for the self-review" 'grep -qF "!= SELF ] && [ \"\$(llm_pace_score claude-api 2>/dev/null || true)\" = 0.05 ]; then model=sonnet" "$cm/agent-run.sh"'
 # llm_work_day_usd (work lane): the real function against the curl stub (the router test stubs it; 31.12 review: it once called a missing helper)
 awk '/^llm_work_day_usd\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/wfn.sh"
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/wfn.sh"
