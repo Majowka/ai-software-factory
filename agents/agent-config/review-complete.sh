@@ -25,8 +25,8 @@ review_read_none() {
 }
 
 # review_diff_missing <review.json> <receipts> [parts.json]: the parts of the diff that the review did not read, "001 003" (empty = all read).
-# <receipts> is the list `NNN:xxxxxx ...` that review-diff-parts.py printed in prepare (a Tekton result: the agent never sees it, only the receipt at
-# the end of each part file). `read_parts` of review.json holds the receipt lines the agent copied; a part counts only with its exact receipt.
+# <receipts> is the list `NNN:xxxxxx ...` that review-diff-parts.py printed in prepare (a Tekton result held by the pipeline, a soft check: an agent that digs in /proc could
+# read it; normally it sees only the receipt at the end of each part file). `read_parts` of review.json holds the receipt lines the agent copied; a part counts only with its exact receipt.
 # Empty receipts (a run that predates parts) = nothing to check. review.json missing or invalid = every part is missing.
 review_diff_missing() {
   local json="$1" receipts="$2" got r n missing=""

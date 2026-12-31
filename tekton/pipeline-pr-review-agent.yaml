@@ -642,6 +642,9 @@ spec:
               [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
               printf '%s' "${AGENT_ENGINE_FIXED:-}" > "$(results.engine.path)"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
+              # The receipts stay in a shell variable of this script (not exported to the engine). Soft check, not a sandbox: the step's own
+              # /proc/<pid>/environ is still readable by the agent's user, so the receipt proves good-faith reading, not a secret.
+              DIFF_RECEIPTS_KEPT="${DIFF_RECEIPTS:-}"; unset DIFF_RECEIPTS
               # Working directory outside the repository (and without any file of it): no configuration of the pull request
               # is picked up by the engines from there, the checkout at /workspace/repo is read-only
               cd /workspace/review
@@ -751,11 +754,11 @@ spec:
               # --- retry on the next engine (end) ---
               # --- diff coverage (start) ---
               # The pipeline, not the agent, decides whether the whole diff was read: every part of /workspace/diff-parts ends with a random
-              # receipt that only the pipeline knows (DIFF_RECEIPTS); the agent copies the ones it saw into read_parts of review.json. Missing
+              # receipt that the pipeline holds (DIFF_RECEIPTS_KEPT); the agent copies the ones it saw into read_parts of review.json. Missing
               # parts: one completion pass on the same engine (same files, only the missing parts). Still missing: publish posts the review as
               # incomplete (no approval, a "Not reviewed" section), it is not dropped.
-              if [ -n "${DIFF_RECEIPTS:-}" ] && [ -s /workspace/out/review.md ]; then
-                DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS")"
+              if [ -n "${DIFF_RECEIPTS_KEPT:-}" ] && [ -s /workspace/out/review.md ]; then
+                DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS_KEPT")"
                 if [ -n "$DIFF_MISSING" ]; then
                   echo "The review of ${ENG} did not read part(s) ${DIFF_MISSING} of the diff: one completion pass"
                   cp /workspace/out/review.md /tmp/review.md.first; cp -f /workspace/out/review.json /tmp/review.json.first 2>/dev/null || true
@@ -766,7 +769,7 @@ spec:
                     echo "The completion pass left no valid review: the first review stays"
                     cp /tmp/review.md.first /workspace/out/review.md; [ -f /tmp/review.json.first ] && cp /tmp/review.json.first /workspace/out/review.json
                   fi
-                  DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS")"
+                  DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS_KEPT")"
                   echo "After the completion pass (exit ${RC2}) the review has not read: ${DIFF_MISSING:-nothing}"
                 else
                   echo "The review read every part of the diff"

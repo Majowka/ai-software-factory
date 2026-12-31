@@ -80,7 +80,7 @@ exit 0
 AR
 sed -i "s#/workspace/out#$w/out#g; s#/workspace/review.log#$w/review.log#g; s#/config/agent-run.sh#$w/cfg/agent-run.sh#g; s#/tmp/review\\.#$w/review.#g" "$w/cov.sh"
 run_cov() { rm -f "$w"/calls "$w"/prompt.*; echo '# review' > "$w/out/review.md"; echo '{"verdict":"approve","read_parts":["RECEIPT 001:aaaaaa"],"findings":[]}' > "$w/out/review.json"
-  ( . "$repo_root/agents/agent-config/review-complete.sh"; ENG=claude; export W="$w" COMPLETE="$1"; DIFF_RECEIPTS="001:aaaaaa 002:bbbbbb"; . "$w/cov.sh" ) > "$w/cov.log" 2>&1; }
+  ( . "$repo_root/agents/agent-config/review-complete.sh"; ENG=claude; export W="$w" COMPLETE="$1"; DIFF_RECEIPTS_KEPT="001:aaaaaa 002:bbbbbb"; . "$w/cov.sh" ) > "$w/cov.log" 2>&1; }
 run_cov 1
 check "a missing part: one completion pass, then nothing is missing" '[ "$(wc -l < "$w/calls")" = 1 ] && grep -q "has not read: nothing" "$w/cov.log" && grep -q "part(s) 002" "$w/prompt.0"'
 run_cov 0
@@ -88,7 +88,7 @@ check "still missing after the pass: only one pass, the review stays" '[ "$(wc -
 run_cov break
 check "a pass that breaks review.json: the first review is restored" 'jq -e .verdict "$w/out/review.json" >/dev/null && [ -s "$w/out/review.md" ]'
 echo '{"verdict":"approve","read_parts":["RECEIPT 001:aaaaaa","RECEIPT 002:bbbbbb"],"findings":[]}' > "$w/out/review.json"; rm -f "$w/calls"
-( . "$repo_root/agents/agent-config/review-complete.sh"; ENG=claude; export W="$w"; DIFF_RECEIPTS="001:aaaaaa 002:bbbbbb"; . "$w/cov.sh" ) > "$w/cov.log" 2>&1
+( . "$repo_root/agents/agent-config/review-complete.sh"; ENG=claude; export W="$w"; DIFF_RECEIPTS_KEPT="001:aaaaaa 002:bbbbbb"; . "$w/cov.sh" ) > "$w/cov.log" 2>&1
 check "everything read: no completion pass" '[ ! -f "$w/calls" ] && grep -q "read every part" "$w/cov.log"'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
