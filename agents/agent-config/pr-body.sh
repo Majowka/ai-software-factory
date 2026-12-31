@@ -102,6 +102,11 @@ pr_body() {
   else
     printf '_The agent left no summary; see the diff and the issue._\n\n'
   fi
+  # points that only this description lacks, found by the self-review (a parent `Refs`, a list of what is not done): not a remark, added here
+  if [ -s "$out/self-review.md" ] && grep -qiE '^[[:space:]#*]*description gaps[[:space:]*]*:?[[:space:]*]*$' "$out/self-review.md"; then
+    local gaps; gaps="$(awk 'tolower($0) ~ /^[[:space:]#*]*description gaps[[:space:]*]*:?[[:space:]*]*$/ {f=1; next} f && /^[[:space:]]*[-*][[:space:]]/ {print; next} f && /^[[:space:]]*$/ {next} f {f=0}' "$out/self-review.md" | head -n 8 | cap 2000)"
+    [ -z "$gaps" ] || printf '### Not covered in this description (self-review)\n\n%s\n\n' "$gaps"
+  fi
   pr_body_verify
   if [ -s "$out/plan.md" ]; then
     printf '\n<details><summary>Plan</summary>\n\n'; plan_tick "$out/plan-done.txt" < "$out/plan.md" | cap 6000; printf '\n</details>\n'
