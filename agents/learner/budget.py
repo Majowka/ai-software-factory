@@ -47,12 +47,18 @@ import learner  # noqa: E402  (RunLog: S3 SigV4 GET and listing)
 SPEND_LEASE = "claude-api-spend"
 
 
-def engine_usd(entry, engine="claude-api"):
+WORK_TASKS = ("plan", "implement", "fix")
+
+
+def engine_usd(entry, engine="claude-api", tasks=None):
     """Cost of one run log entry that belongs to the engine: the usd of every agent task that ran on it (a task that fell back
-    across engines counts whole: the run log has one usd per task, so this errs to the safe side)."""
+    across engines counts whole: the run log has one usd per task, so this errs to the safe side). tasks: only agent tasks of these
+    names (the work lane of claude-api counts plan, implement and fix: WORK_TASKS)."""
     total = 0.0
     for a in entry.get("agents") or []:
         if not isinstance(a, dict):
+            continue
+        if tasks is not None and str(a.get("task", "")).lower().replace("_", "-") not in tasks:
             continue
         ran = [str(r) for r in (a.get("ran") or [])]
         if any(r.split(" ")[0] == engine and "(" not in r for r in ran):
@@ -90,7 +96,7 @@ def ratchet(spent, state, month, period=""):
     return spent
 
 
-def day_usd(log, day, engine, workers=16):
+def day_usd(log, day, engine, workers=16, work_out=None):
     """(usd, complete). complete is False when an object could not be read: the day is then not cached and is read again next tick.
     Objects are read in parallel: the first tick of a month reads a few thousand (sequentially it ran past the job's deadline, 2026-12-14)."""
     keys = retry(lambda: log.list_keys(f"runs/{day:%Y}/{day:%m}/{day:%d}/"))
@@ -101,14 +107,18 @@ def day_usd(log, day, engine, workers=16):
         except (urllib.error.URLError, ValueError, OSError) as ex:
             print(f"skipped {key}: {ex}", file=sys.stderr)
             return None
-        return engine_usd(e, engine) if isinstance(e, dict) else 0.0
+        if not isinstance(e, dict):
+            return 0.0, 0.0
+        return engine_usd(e, engine), (engine_usd(e, engine, WORK_TASKS) if work_out is not None else 0.0)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         parts = list(pool.map(one, keys))
-    return round(sum(p for p in parts if p is not None), 4), all(p is not None for p in parts)
+    if work_out is not None:
+        work_out.append(round(sum(p[1] for p in parts if p is not None), 4))
+    return round(sum(p[0] for p in parts if p is not None), 4), all(p is not None for p in parts)
 
 
-def month_spend(log, today, cache, engine="claude-api", since=None):
+def month_spend(log, today, cache, engine="claude-api", since=None, work=None):
     """(total, per-day dict, days with an unreadable object). cache: {'YYYY-MM-DD': usd} of closed days; today and yesterday are
     always read again, and so is a day that was incomplete (it never enters the cache). since: first day that counts (a budget
     window inside the month); earlier days of the month are neither read nor summed."""
@@ -119,7 +129,10 @@ def month_spend(log, today, cache, engine="claude-api", since=None):
         if (today - d).days >= 2 and k in cache:
             days[k] = cache[k]
         else:
-            days[k], ok = day_usd(log, d, engine)
+            wo = [] if work is not None and d >= today - dt.timedelta(days=1) else None
+            days[k], ok = day_usd(log, d, engine, work_out=wo)
+            if wo:
+                work[k] = wo[0]
             if not ok:
                 incomplete.append(k)
         total += days[k]
@@ -290,7 +303,8 @@ def main(env=os.environ, now=None):
                     cache[k[len("ai-factory/day-"):]] = float(v)
             except ValueError:
                 pass
-    spent, days, incomplete = month_spend(log, now.date(), cache, engine, since)
+    work = {}
+    spent, days, incomplete = month_spend(log, now.date(), cache, engine, since, work)
     spent = ratchet(spent, state, month, period)
     pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
     st, until = decide(spent, limit, warn_pct, margin, now, wend)
@@ -308,6 +322,12 @@ def main(env=os.environ, now=None):
     for k, v in days.items():
         if k not in incomplete:  # an incomplete day is not cached
             ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
+    for k, v in work.items():  # plan / implement / fix spend of today and yesterday (the dispatcher's work lane ceiling, routing.env CLAUDE_API_WORK_DAY_USD)
+        # an incomplete day removes the counter (the dispatcher reads a missing one as unreadable and shuts the lane); the next complete tick writes it again
+        ann[f"ai-factory/work-day-{k}"] = None if k in incomplete else f"{v:.4f}"
+    for k in state:  # older work days are dropped
+        if k.startswith("ai-factory/work-day-") and k[len("ai-factory/work-day-"):] not in work:
+            ann[k] = None
     for k in state:  # days before the month / window / cycle are dropped
         if k.startswith("ai-factory/day-"):
             try:

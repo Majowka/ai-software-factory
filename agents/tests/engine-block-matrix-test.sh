@@ -296,6 +296,60 @@ started pr-ci-fix-abc && started pr-review-agent-run-rev && ! started issue-agen
   && ok "claude-api reserve: the review and the automatic ci-fix start, the implementation and the person's fix wait" || bad "claude-api reserve ci-fix: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude agy-gemini; dispatch
 started issue-agent-run-code && ok "claude-api, agy usable (Gemini pool closed only: agy is not blocked): no api_only restriction, the agent routes to agy" || bad "agy usable: $(grep -E 'LLM|started' "$D/out.log")"
+# The work lane (CLAUDE_API_WORK=on, 2026-12-31): the same reserve round, but plan / implement / fix runs of the three agent pipelines start too, within the daily ceiling
+# of ai-factory/work-day-<date> (claude-api-budget), and only until CLAUDE_API_WORK_UNTIL. Off, ended, over the ceiling or an unreadable counter: as the reserve above.
+cp "$D/routing.env" "$D/routing.env.prod"
+work_lane() { # <on|off> <until offset seconds|-> <work spent usd|-> : routing.env and the spend Lease for the work lane
+  grep -v '^CLAUDE_API_WORK' "$D/routing.env.prod" > "$D/routing.env"
+  printf 'CLAUDE_API_WORK=%s\nCLAUDE_API_WORK_UNTIL="%s"\nCLAUDE_API_WORK_DAY_USD=3\n' "$1" "$([ "$2" = - ] || now_iso "$2")" >> "$D/routing.env"
+  if [ "$3" = - ]; then rm -f "$D/leases/claude-api-spend.json"
+  elif [ "$3" = none ]; then jq -n '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30"}}, spec: {}}' > "$D/leases/claude-api-spend.json"
+  elif [ "$3" = stale ]; then jq -n --arg d "ai-factory/work-day-$(date -u +%F)" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30", "ai-factory/updated": ((now - 7200) | todate), ($d): "0.5"}}, spec: {}}' > "$D/leases/claude-api-spend.json"
+  else jq -n --arg d "ai-factory/work-day-$(date -u +%F)" --arg v "$3" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30", "ai-factory/updated": (now | todate), ($d): $v}}, spec: {}}' > "$D/leases/claude-api-spend.json"; fi
+}
+set_blocks opencode claude agy-gemini agy-claude
+work_lane on 7200 1.5; dispatch
+started pr-review-agent-run-rev && started issue-agent-run-code && started pr-comment-agent-run-fix \
+  && ok "work lane on, 1.5 of 3 USD spent today: the review, the issue run and the person's fix start (claude-api)" || bad "work lane open: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+# The limit resumes parked until the reset of agy (not-before 16:40Z, label failure-class quota, 2026-12-31: 6 `@ai fix` runs failed in the plan step when agy opened for
+# 4 minutes): with the work lane open they start at once, long before their not-before, and only within the lane's ceiling
+cp "$D/runs.json" "$D/runs.lane.json"
+{
+  run pr-comment-agent-run-fix-resume1 "$FREE_REPO" 14 | jq -c --arg nb "$(now_iso 21600)" '.metadata.labels = {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "1", "ai-factory/resume-attempt": "1"} | .metadata.annotations = {"ai-factory/not-before": $nb}'
+  run issue-agent-run-code-resume2 "$FREE_REPO" 11 | jq -c --arg nb "$(now_iso 21600)" '.metadata.labels = {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "2", "ai-factory/resume-attempt": "2"} | .metadata.annotations = {"ai-factory/not-before": $nb}'
+} | jq -s '{items: ., metadata: {}}' > "$D/runs.json"
+work_lane off 7200 1.5; dispatch
+[ "$(n_started)" = 0 ] && ok "limit resumes parked for 6 h, work lane off, every engine but claude-api used up: they wait" || bad "parked resumes with the lane off: $(grep -E 'LLM|started' "$D/out.log")"
+work_lane on 7200 1.5; dispatch
+started pr-comment-agent-run-fix-resume1 && started issue-agent-run-code-resume2 \
+  && ok "limit resumes parked for 6 h start at once when the work lane opens (not before the reset of the one engine they waited for)" || bad "parked resumes with the lane on: $(grep -E 'LLM|started' "$D/out.log")"
+work_lane on 7200 3.0; dispatch
+[ "$(n_started)" = 0 ] && ok "limit resumes parked for 6 h, work lane at its ceiling: they wait" || bad "parked resumes at the ceiling: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/runs.lane.json" "$D/runs.json"
+work_lane on 7200 3.0; dispatch
+started pr-review-agent-run-rev && ! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane at its ceiling (3.0 of 3 USD): the review goes on, the plan / implement / fix runs wait, the log says why" || bad "work lane at ceiling: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 -; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane, no spend Lease (counter unreadable): shut (fail closed)" || bad "work lane without a counter: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 none; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane, Lease readable but today's work-day annotation missing (UTC midnight, an incomplete day): shut, a missing counter is not zero" || bad "work lane without today's annotation: $(grep -E 'started|work lane' "$D/out.log")"
+work_lane on 7200 stale; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane, counter not refreshed for 2 h (budget CronJob dead): shut, a frozen counter is not a ceiling" || bad "work lane with a stale counter: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 0.5; sed -i 's/^CLAUDE_API_WORK_DAY_USD=3$/CLAUDE_API_WORK_DAY_USD=3USD/' "$D/routing.env"; dispatch
+! started issue-agent-run-code && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane, ceiling '3USD' (not a number): shut, the dispatcher reads the whole value as the agent does" || bad "work lane with ceiling 3USD: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on -60 0; dispatch
+! started issue-agent-run-code && grep -q "work lane: shut" "$D/out.log" && ok "work lane after CLAUDE_API_WORK_UNTIL: shut by itself" || bad "work lane ended: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on - 0; dispatch
+! started issue-agent-run-code && ok "work lane on without CLAUDE_API_WORK_UNTIL: shut" || bad "work lane without an end: $(grep -E 'started|work lane' "$D/out.log")"
+work_lane off 7200 0; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && ok "work lane off (the default): the reserve rule as before" || bad "work lane off: $(grep -E 'started' "$D/out.log")"
+set_blocks opencode claude agy-gemini; work_lane on 7200 1.5; dispatch
+started issue-agent-run-code && ok "work lane on, agy usable: no api_only round, the agent routes to agy as before" || bad "work lane, agy usable: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/routing.env.prod" "$D/routing.env"; rm -f "$D/leases/claude-api-spend.json"
 cp "$D/runs.reserve.json" "$D/runs.json"
 
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",

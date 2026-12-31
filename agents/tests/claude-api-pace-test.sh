@@ -103,5 +103,22 @@ check "30.12: implementation on Max, Go 0, agy blocked, claude-api over its pace
 check "30.12: implementation on Max, Go 0, agy blocked, Max and claude-api closed: still not Go (the default becomes the Claude engine)" '[ "$(OB=0 GPACE=0 AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
 check "30.12: implementation on Max, Go BLOCKED with an unreadable pace, agy blocked, Max and claude-api closed: not Go (the block counts as 0 too)" '[ "$(OB=1 GPACE=unknown AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
 check "30.12: implementation on Max, Go with room (1): Go still reviews (another family first)" '[ "$(OB=0 GPACE=1 AB=1 APACE=1 rv claude opencode)" = opencode ]'
+# llm_work_day_usd (work lane): the real function against the curl stub (the router test stubs it; 31.12 review: it once called a missing helper)
+awk '/^llm_work_day_usd\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/wfn.sh"
+awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/wfn.sh"
+wday() { ( _llm_sa="$w/sa"; _llm_api=https://x; source "$w/wfn.sh"; llm_work_day_usd ); }
+LEASE_CODE=200; export LEASE_CODE
+now_iso="$(date -u +%FT%TZ)"; old_iso="$(date -u -d '-2 hours' +%FT%TZ)"
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/updated\":\"$now_iso\",\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
+check "work lane: counter of today is read through the real function" '[ "$(wday)" = 1.25 ]'
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/updated\":\"$old_iso\",\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
+check "work lane: counter not refreshed for 2 h (CronJob dead) = unreadable, not a ceiling that holds" '! wday >/dev/null'
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
+check "work lane: counter without ai-factory/updated = unreadable" '! wday >/dev/null'
+LEASE_JSON='{"metadata":{"annotations":{}}}'; export LEASE_JSON
+check "work lane: missing annotation = unreadable (exit 1, nothing printed)" '! wday >/dev/null && [ -z "$(wday)" ]'
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/work-day-${today}\":\"1.25\"}}}"; LEASE_CODE=500; export LEASE_JSON LEASE_CODE
+check "work lane: Lease HTTP 500 = unreadable" '! wday >/dev/null'
+LEASE_CODE=200; export LEASE_CODE
 [ "$failed" = 0 ] || { echo "FAILED"; exit 1; }
 echo "all ok"
