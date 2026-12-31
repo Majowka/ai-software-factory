@@ -198,6 +198,8 @@ resume_runs() {
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run
           + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end)
+          # The commit a conflict run was made for: the next resume of it (and the guard above) must still see it
+          + (if .metadata.annotations["ai-factory/conflict-head"] then {"ai-factory/conflict-head": .metadata.annotations["ai-factory/conflict-head"]} else {} end)
           + (if ($nb | tonumber) > 0 then {"ai-factory/not-before": ($nb | tonumber | todate)} else {} end))},
       spec: (.spec | .status = "PipelineRunPending")}' ${RS_DIR}/orig.json > ${RS_DIR}/resume.json
     code="$(api POST "${runs_path}" ${RS_DIR}/created.json -H 'Content-Type: application/json' --data @${RS_DIR}/resume.json)"
