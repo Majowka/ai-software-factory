@@ -31,6 +31,9 @@ if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
 ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
 # ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
 ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; }
+# ci_log_failed_tests: the lines that NAME a failed test (Go `--- FAIL: TestX`, `FAIL<TAB>package`, pytest `FAILED path::test` / `ERROR path::test`, vitest `FAIL path > name`, `× name`, `panic:`, DATA RACE),
+# without duplicates, at most 60. A `go test -v ./...` log runs on for thousands of lines after the failed test, so its tail and its ##[error] line ("exit code 1") never name it (mm#10240, #9892).
+ci_log_failed_tests() { grep -E -- '^[[:space:]]*(--- FAIL: |=== FAIL|FAIL[[:space:]]|FAILED |ERROR [A-Za-z0-9_./-]+::|×[[:space:]]|✗[[:space:]]|✕[[:space:]]|panic: |WARNING: DATA RACE)|^FAIL$' | awk '!seen[$0]++' | head -n 60; }
 list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
 runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
 while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
@@ -91,6 +94,12 @@ else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit st
         errs="$(printf '%s\n' "$full" | ci_log_errors)"
         if [ -n "$errs" ] && ! grep -qF -- "$(printf '%s\n' "$errs" | grep -F '##[error]' | head -n 1)" <<<"$log"; then
           log="$(printf 'Error lines of the log (with the lines before them):\n%s\n\n[... log continues ...]\n%s' "$errs" "$log")"
+        fi
+        # the failed tests by name, also when they are far above the tail (skipped when the tail already holds every one of those lines)
+        names="$(printf '%s\n' "$full" | ci_log_failed_tests)"
+        if [ -n "$names" ]; then
+          missing=0; while IFS= read -r nl; do grep -qxF -- "$nl" <<<"$log" || { missing=1; break; }; done <<<"$names"
+          [ "$missing" = 0 ] || log="$(printf 'Failing tests named in the log (not only its tail):\n%s\n\n%s' "$names" "$log")"
         fi
       else
         log="(log not available: the GitHub App needs Actions: read)"

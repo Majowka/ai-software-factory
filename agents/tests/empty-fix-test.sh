@@ -186,7 +186,7 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"
 BW_BRANCH=renovate/x BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a dependency PR of a person must not wait" || ok "base wait: not for a dependency PR of a person"
 BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: an issue-* PR of a person must not wait" || ok "base wait: not for an issue-* PR of a person"
 
-# ci_fix_attempts: a re-run, a pending re-run, a branch refresh and a base wait are not attempts (mm#10240), at most 2 per commit; a code attempt always counts
+# ci_fix_attempts: a re-run, a pending re-run, a branch refresh and a base wait are not attempts (mm#10240), at most 3 per commit and 6 per pull request; a code attempt always counts
 cm() { printf '{"user":{"type":"Bot"},"body":"%s\\n<!-- factory:ci-fix -->\\nattempt"}' "$1"; }
 FIX="$(cm 'push')"
 RR="$(cm '<!-- factory:ci-rerun aaaaaaa1111 -->')"
