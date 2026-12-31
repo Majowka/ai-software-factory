@@ -102,6 +102,16 @@ check "30.12: implementation on Max, Go 0, agy blocked, claude-api over its pace
 check "30.12: implementation on Max, Go 0, agy blocked, Max and claude-api closed: still not Go (the default becomes the Claude engine)" '[ "$(OB=0 GPACE=0 AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
 check "30.12: implementation on Max, Go BLOCKED with an unreadable pace, agy blocked, Max and claude-api closed: not Go (the block counts as 0 too)" '[ "$(OB=1 GPACE=unknown AB=1 CB=1 APACE=0 rv claude opencode)" = claude ]'
 check "30.12: implementation on Max, Go with room (1): Go still reviews (another family first)" '[ "$(OB=0 GPACE=1 AB=1 APACE=1 rv claude opencode)" = opencode ]'
+# review extra: until CLAUDE_API_REVIEW_UNTIL the score of a pace at 0 stays 0.05 while today's total is under CLAUDE_API_REVIEW_DAY_USD (31.12)
+rex() { pcfg; printf 'CLAUDE_API_REVIEW_UNTIL="%s"\nCLAUDE_API_REVIEW_DAY_USD=%s\n' "$1" "$2" >> "$w/cfg/routing.env"; }
+LEASE_CODE=200; export LEASE_CODE
+rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5; lease 100 20 6.5; check "review extra open: 6.5 USD today (pace 0) under 10.5: score 0.05, not zero" '[ "$(score claude-api)" = 0.05 ] && ! zero claude-api'
+rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5; lease 100 20 10.5; check "review extra at the ceiling: score 0, zero" '[ "$(score claude-api)" = 0.0000 ] && zero claude-api'
+rex "$(date -u -d '-1 hour' +%FT%TZ)" 10.5; lease 100 20 6.5; check "review extra ended (UNTIL passed): pace as before, 0" '[ "$(score claude-api)" = 0.0000 ]'
+rex "not-a-date" 10.5; lease 100 20 6.5; check "review extra with an unreadable end: shut" '[ "$(score claude-api)" = 0.0000 ]'
+rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5USD; lease 100 20 6.5; check "review extra with ceiling 10.5USD (not a number): shut" '[ "$(score claude-api)" = 0.0000 ]'
+rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5; lease 100 20 1; check "review extra does not touch a pace above 0" '[ "$(score claude-api)" = 1.0000 ]'
+pcfg
 # llm_work_day_usd (work lane): the real function against the curl stub (the router test stubs it; 31.12 review: it once called a missing helper)
 awk '/^llm_work_day_usd\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/wfn.sh"
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/wfn.sh"

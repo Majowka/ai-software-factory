@@ -310,7 +310,7 @@ llm_spend_pct() {
 # spend (UTC, annotation ai-factory/day-<date> of Lease claude-api-spend) against the credit left / the days to CLAUDE_API_PACE_END (routing.env), the same
 # function. Prints 1 and returns 1 when the score is unknown (Go: ENGINE_PACE not on; Lease or file unreadable; no end date): the caller fails open.
 llm_pace_score() {
-  local lease eng="$1" cfg="${AGENT_CONFIG_DIR:-/config}" out code v at end today lim spent day
+  local lease eng="$1" cfg="${AGENT_CONFIG_DIR:-/config}" out code v at end today lim spent day ru rc re
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null && [ -r "$cfg/engine_pace.py" ] || { echo 1; return 1; }
   case "$eng" in
     opencode) lease=llm-block-pace-opencode
@@ -335,6 +335,17 @@ llm_pace_score() {
     rm -f "$out"
     v="$(python3 -I "$cfg/engine_pace.py" api --limit "${lim:-0}" --spent "${spent:-0}" --today "${day:-0}" --end "$end" 2>/dev/null)" || { echo 1; return 1; }
     [[ "$v" =~ ^[01](\.[0-9]+)?$ ]] || { echo 1; return 1; }
+    # Review extra (31.12, until CLAUDE_API_REVIEW_UNTIL): Max is used up until 2027-01-03 and a review needs an engine other than the implementation, so the pace that
+    # reaches 0 at twice the daily pace would leave the reviews waiting. Until that date, and while today's TOTAL claude-api spend (annotation day-<date>) is under
+    # CLAUDE_API_REVIEW_DAY_USD (the point where the pace reaches 0, about 5.5 USD, plus the 5 USD of the extra), the score stays above 0 (0.05, a reserve, never ahead of
+    # an engine with room). Unset, ended or at the ceiling: the pace as before; an unreadable day counter does not open it. The 98 % brake is a separate stop.
+    if awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; then
+      ru="$(sed -n 's/^[[:space:]]*CLAUDE_API_REVIEW_UNTIL=["'"'"']\{0,1\}\([^"'"'"'[:space:]#]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)"
+      rc="$(sed -n 's/^[[:space:]]*CLAUDE_API_REVIEW_DAY_USD=["'"'"']\{0,1\}\([^"'"'"'[:space:]#]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)"
+      re="$([ -z "$ru" ] || date -u -d "$ru" +%s 2>/dev/null || true)"
+      if [[ "$re" =~ ^[0-9]+$ ]] && [ "$(date +%s)" -lt "$re" ] && [[ "$rc" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$day" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
+        && awk -v d="$day" -v c="$rc" 'BEGIN{exit !(d + 0 < c + 0)}'; then v=0.05; fi
+    fi
   fi
   echo "$v"
 }
