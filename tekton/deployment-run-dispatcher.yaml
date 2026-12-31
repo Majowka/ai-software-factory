@@ -1032,26 +1032,6 @@ spec:
                   optional: true
             - name: RUN_LOG_REGION
               value: auto
-            # The no-change section of the digest (no_change_summary.py): reads the run log (R2, runs/) with the read-only key of the Secret
-            # factory-run-log-read and the URL of the Secret factory-run-log (as record-run); the section is left out when a Secret is missing.
-            - name: RUN_LOG_URL
-              valueFrom:
-                secretKeyRef:
-                  name: factory-run-log
-                  key: url
-                  optional: true
-            - name: RUN_LOG_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: factory-run-log-read
-                  key: access-key-id
-                  optional: true
-            - name: RUN_LOG_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: factory-run-log-read
-                  key: secret-access-key
-                  optional: true
             # The reconcile token covers only the factory's repositories (the Worker's FACTORY_REPO_IDS:
             # ai-software-factory, mesh-manager, infrastructure) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
             # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
