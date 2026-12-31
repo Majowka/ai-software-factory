@@ -107,8 +107,13 @@ awk '/^llm_work_day_usd\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/wfn.sh"
 wday() { ( _llm_sa="$w/sa"; _llm_api=https://x; source "$w/wfn.sh"; llm_work_day_usd ); }
 LEASE_CODE=200; export LEASE_CODE
-LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
+now_iso="$(date -u +%FT%TZ)"; old_iso="$(date -u -d '-2 hours' +%FT%TZ)"
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/updated\":\"$now_iso\",\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
 check "work lane: counter of today is read through the real function" '[ "$(wday)" = 1.25 ]'
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/updated\":\"$old_iso\",\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
+check "work lane: counter not refreshed for 2 h (CronJob dead) = unreadable, not a ceiling that holds" '! wday >/dev/null'
+LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/work-day-${today}\":\"1.25\"}}}"; export LEASE_JSON
+check "work lane: counter without ai-factory/updated = unreadable" '! wday >/dev/null'
 LEASE_JSON='{"metadata":{"annotations":{}}}'; export LEASE_JSON
 check "work lane: missing annotation = unreadable (exit 1, nothing printed)" '! wday >/dev/null && [ -z "$(wday)" ]'
 LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/work-day-${today}\":\"1.25\"}}}"; LEASE_CODE=500; export LEASE_JSON LEASE_CODE

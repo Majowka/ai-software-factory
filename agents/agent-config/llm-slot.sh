@@ -341,15 +341,18 @@ llm_pace_score() {
 # llm_work_day_usd: plan / implement / fix spend of today (UTC) on claude-api, annotation ai-factory/work-day-<date> of Lease claude-api-spend (claude-api-budget).
 # Prints it and returns 0; returns 1 (prints nothing) when the Lease or the annotation is missing or unreadable: the caller treats that as closed.
 llm_work_day_usd() {
-  local out code v
+  local out code v upd
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || return 1
   out="$(mktemp)"
   code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
     "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
   [ "$code" = 200 ] || { rm -f "$out"; return 1; }
   v="$(jq -r --arg d "ai-factory/work-day-$(date -u +%F)" '.metadata.annotations[$d] // empty' "$out" 2>/dev/null)"
+  # a counter that the CronJob no longer refreshes (ai-factory/updated older than CLAUDE_API_SPEND_STALE_SECONDS, 1800) is not a ceiling: closed
+  upd="$(jq -r '.metadata.annotations["ai-factory/updated"] // empty | fromdateiso8601? // empty' "$out" 2>/dev/null)"
   rm -f "$out"
   [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  [[ "$upd" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - upd )) -le "${CLAUDE_API_SPEND_STALE_SECONDS:-1800}" ] || return 1
   echo "$v"
 }
 # llm_pace_zero <engine>: exit 0 when the score is known and 0 (over the pace); a score that is unknown or above 0 is not zero

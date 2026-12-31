@@ -1029,6 +1029,8 @@ claude_api_work_active() {
 claude_api_work_agy_first() {
   local pp
   [ "$(pick LLM_LAST_RESORT none)" = agy ] && [ -n "${AGY_AUTH:-}" ] || return 1
+  # the whole-engine block of agy (llm-block-agy) shuts it whatever its pools say, as in the dispatcher
+  [ "$(llm_block_until agy)" -gt "$(date +%s)" ] && return 1
   for pp in $(pick AGY_POOLS "gemini claude"); do
     [ "$(llm_block_until "agy-${pp}")" -gt "$(date +%s)" ] || return 0
   done
@@ -1063,6 +1065,15 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
   lsp_plugins=""; [ "${#lsp_args[@]}" -eq 0 ] || lsp_plugins=1
   if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=soft; case "$task" in PLAN) lsp_read_gate=1 ;; esac; else lsp_read_gate=""; fi
+  # claude-api only for the tasks it may take now: a plan / implement / fix that the work lane no longer allows (UNTIL passed, ceiling reached, counter
+  # unreadable while this step waited for its slot) parks like a block (rc75) instead of running on the model of the task
+  if [ "$api_mode" = api ] && claude_api_work_task && [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && ! claude_api_task_ok; then
+    echo "=== ${task}: claude-api work lane is shut (UNTIL, ceiling or counter): not calling it ===" | tee -a "$log"
+    effort_arm=""
+    claude_limited="work lane shut"; rc=75; used="${eng_name} (work lane shut)"; ran+=("$used")
+    transient=quota; retry_after=$(( $(date -u -d "$(pick CLAUDE_API_WORK_UNTIL '')" +%s 2>/dev/null || echo $(( $(date +%s) + 3600 ))) - $(date +%s) )); [ "$retry_after" -gt 0 ] || retry_after=3600
+    return
+  fi
   if [ "$api_mode" = api ]; then
     model="${fc_model_claude:-$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")}"
     # the work lane (plan / implement / fix on claude-api while the other engines are used up): Haiku only, whatever the model of the task would be
