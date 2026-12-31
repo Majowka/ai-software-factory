@@ -31,7 +31,8 @@ mkdir -p "$STRANDED_DIR"
 # a workspace (authorize) mounts no PVC and is not noted: it may run on another node. $STRANDED_DIR/patched.txt (the last 2000 lines)
 # only saves the repeated patches; losing it costs one idempotent patch per run.
 stranded_note() {
-  local d="$STRANDED_DIR" code run claim node key
+  local d="$STRANDED_DIR" code run claim node key bad=0
+  rm -f "$d/note-ok"   # set again only when every volume seen this tick is noted on its run: unrouted_find needs it (no note = "nothing written yet" cannot be trusted)
   code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun" "$d/all-pods.json" --max-time 20)"
   [ "${code: -3}" = 200 ] || return 0
   jq -r '.items[] | select((.spec.nodeName // "") != "") | .spec.nodeName as $n | .metadata.labels["tekton.dev/pipelineRun"] as $r
@@ -43,8 +44,9 @@ stranded_note() {
     key="ai-factory/volume-node-$(printf '%s' "$claim" | sha1sum | cut -c1-10)"
     code="$(api PATCH "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns/${run}" "$d/note.json" -H 'Content-Type: application/merge-patch+json' \
       --data "$(jq -cn --arg k "$key" --arg v "$claim $node" '{metadata:{annotations:{($k): $v}}}')")"
-    case "${code: -3}" in 200|404) echo "$run $claim $node" >> "$d/patched.txt" ;; esac
+    case "${code: -3}" in 200|404) echo "$run $claim $node" >> "$d/patched.txt" ;; *) bad=1 ;; esac
   done < "$d/noted.txt"
+  [ "$bad" = 0 ] && : > "$d/note-ok"
   [ ! -f "$d/patched.txt" ] || { tail -n 2000 "$d/patched.txt" > "$d/patched.new" && mv "$d/patched.new" "$d/patched.txt"; }
 }
 
@@ -52,6 +54,7 @@ stranded_note() {
 # (fail closed: a run is never touched on a partial reading)
 stranded_find() {
   local d="$STRANDED_DIR" code
+  rm -f "$d/pending.json"   # a failed listing must not leave the one of an earlier tick for unrouted_find
   code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?fieldSelector=status.phase%3DPending&limit=200" "$d/pending.json" --max-time 20)"
   [ "${code: -3}" = 200 ] || return 0
   # candidates: a pod of a run, unschedulable for the whole grace, because of the volume's node affinity: "<run> <pod> <claim>" per claim
@@ -81,7 +84,7 @@ stranded_find() {
 # unrouted_find: lines "<run> <pod> unrouted" of the runs whose first pod waits for a node its affinity names, and that bound no volume yet
 unrouted_find() {
   local d="$STRANDED_DIR" code run pod
-  [ -s "$d/pending.json" ] || return 0
+  [ -s "$d/pending.json" ] && [ -f "$d/note-ok" ] || return 0
   jq -r --argjson min "${STRANDED_MINUTES:-10}" '.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] != null)
     | (.status.conditions // [] | map(select(.type == "PodScheduled" and .status == "False")) | first) as $c
     | select($c != null and (($c.message // "") | contains("node affinity/selector"))

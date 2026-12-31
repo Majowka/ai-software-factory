@@ -499,7 +499,7 @@ spec:
                 printf '{"items":[]}\n' > /tmp/egress-notes.json
               fi
               # Free CPU of every node is read at the first Free route of the round (not here: a slow node or pod list must not delay the other starts)
-              rm -f /tmp/egress-fit.json; fit_loaded=""
+              fit_loaded=""   # the file of the last good reading stays when a later read fails
               if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
