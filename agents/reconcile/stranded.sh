@@ -85,7 +85,8 @@ unrouted_find() {
   jq -r --argjson min "${STRANDED_MINUTES:-10}" '.items[] | select(.metadata.labels["tekton.dev/pipelineRun"] != null)
     | (.status.conditions // [] | map(select(.type == "PodScheduled" and .status == "False")) | first) as $c
     | select($c != null and (($c.message // "") | contains("node affinity/selector"))
-      and ((.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // []) | length > 0)
+      and ((.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // []) as $t
+        | ($t | length > 0) and ($t | all(.[]; (.matchExpressions // []) as $e | ($e | length > 0) and ($e | all(.[]; (.key == "kubernetes.io/hostname" or .key == "pool") and .operator == "In")))))
       and ((now - (($c.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601? // now)) > ($min * 60)))
     | "\(.metadata.labels["tekton.dev/pipelineRun"]) \(.metadata.name)"' "$d/pending.json" 2>/dev/null | sort -u > "$d/ucand.txt" || return 0
   while read -r run pod; do
