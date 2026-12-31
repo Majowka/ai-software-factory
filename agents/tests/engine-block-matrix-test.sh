@@ -310,6 +310,21 @@ set_blocks opencode claude agy-gemini agy-claude
 work_lane on 7200 1.5; dispatch
 started pr-review-agent-run-rev && started issue-agent-run-code && started pr-comment-agent-run-fix \
   && ok "work lane on, 1.5 of 3 USD spent today: the review, the issue run and the person's fix start (claude-api)" || bad "work lane open: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+# The limit resumes parked until the reset of agy (not-before 16:40Z, label failure-class quota, 2026-12-31: 6 `@ai fix` runs failed in the plan step when agy opened for
+# 4 minutes): with the work lane open they start at once, long before their not-before, and only within the lane's ceiling
+cp "$D/runs.json" "$D/runs.lane.json"
+{
+  run pr-comment-agent-run-fix-resume1 "$FREE_REPO" 14 | jq -c --arg nb "$(now_iso 21600)" '.metadata.labels = {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "1", "ai-factory/resume-attempt": "1"} | .metadata.annotations = {"ai-factory/not-before": $nb}'
+  run issue-agent-run-code-resume2 "$FREE_REPO" 11 | jq -c --arg nb "$(now_iso 21600)" '.metadata.labels = {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "2", "ai-factory/resume-attempt": "2"} | .metadata.annotations = {"ai-factory/not-before": $nb}'
+} | jq -s '{items: ., metadata: {}}' > "$D/runs.json"
+work_lane off 7200 1.5; dispatch
+[ "$(n_started)" = 0 ] && ok "limit resumes parked for 6 h, work lane off, every engine but claude-api used up: they wait" || bad "parked resumes with the lane off: $(grep -E 'LLM|started' "$D/out.log")"
+work_lane on 7200 1.5; dispatch
+started pr-comment-agent-run-fix-resume1 && started issue-agent-run-code-resume2 \
+  && ok "limit resumes parked for 6 h start at once when the work lane opens (not before the reset of the one engine they waited for)" || bad "parked resumes with the lane on: $(grep -E 'LLM|started' "$D/out.log")"
+work_lane on 7200 3.0; dispatch
+[ "$(n_started)" = 0 ] && ok "limit resumes parked for 6 h, work lane at its ceiling: they wait" || bad "parked resumes at the ceiling: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/runs.lane.json" "$D/runs.json"
 work_lane on 7200 3.0; dispatch
 started pr-review-agent-run-rev && ! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
   && ok "work lane at its ceiling (3.0 of 3 USD): the review goes on, the plan / implement / fix runs wait, the log says why" || bad "work lane at ceiling: $(grep -E 'LLM|started|work lane' "$D/out.log")"
