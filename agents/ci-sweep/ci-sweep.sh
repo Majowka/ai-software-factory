@@ -406,6 +406,81 @@ stall_pr() {
   stall_emit green-no-review "$repo" "$n" "$sha" "$green_at" "$now" "green CI, no review of this commit and no review comment of the factory (term ${STALL_REVIEW_MIN} min)"
 }
 
+# own_diff_sig REPO BASE SHA: a signature of the pull request's OWN change at SHA: the three-dot diff BASE...SHA (file names and patches without the @@ line numbers, which a
+# merge of the base branch shifts). A merge of develop into the branch leaves it unchanged, new code changes it. Prints nothing and fails when the diff cannot be read
+# (compare refused, commit gone, no file): an unreadable diff is never "the same change" (the hash of an empty input must not match another empty input).
+own_diff_sig() {
+  local out sig
+  out="$(gh_to api --paginate "repos/$1/compare/$2...$3?per_page=100" 2>/dev/null)" || return 1
+  sig="$(jq -s -r '[.[].files[]? | [.filename, ((.patch // .sha // "") | split("\n") | map(select(startswith("@@") | not)) | join("\n"))]] | if length == 0 then empty else tojson end' <<<"$out" 2>/dev/null)" || return 1
+  [ -n "$sig" ] || return 1
+  printf '%s' "$sig" | sha256sum | cut -c1-24
+}
+
+# pr_engines REPO N: the engines of the pull request from the line the factory writes into its body (`_Opened by the AI factory. Agents: implement opencode, plan claude._`,
+# refreshed after the fix rounds), one `<task> <engine>` line each, as engines.txt of a run. Empty when the body has no such line (review_impl_engine would then say "opencode"
+# and the Claude family could review Claude's own code).
+pr_engines() {
+  gh_to api "repos/$1/pulls/$2" --jq '.body // ""' 2>/dev/null | sed -n 's/^_Opened by the AI factory\. Agents: \(.*\)\._$/\1/p' | tail -n 1 | sed 's/, /\n/g' | grep -E '^[a-z-]+ [a-z-]+$'
+}
+
+# rereview_send REPO N SHA ENGINES: the event factory_review for the head (review-gate.sh rereview_after_push: factory configuration, drafts, reviewer other than the
+# implementation, limits of the dispatcher). ENGINES = the engines.txt of the pull request. Exit 0 only when the event was taken (the function itself never fails);
+# the tests replace this function.
+rereview_send() {
+  local dir out rc=1
+  dir="$(mktemp -d)" || return 1
+  printf '%s\n' "$4" > "$dir/engines.txt"
+  out="$( export REPO_FULL_NAME="$1" REVIEW_FOR="" REVIEW_GATE_OUT="$dir"
+    # shellcheck disable=SC1091
+    source "${AGENT_CONFIG_DIR:-/config}/review-gate.sh" && rereview_after_push "https://github.com/$1/pull/$2" "$3" 2>&1 )" || true
+  printf '%s\n' "$out" | sed 's/^/ci-sweep: review request: /'
+  grep -q 'independent review of the new head .* requested' <<<"$out" && rc=0
+  rm -rf "$dir"
+  return "$rc"
+}
+
+# rereview_stale_head REPO PR_JSON CHECKS COMMENTS NOW: a green factory pull request (issue-*, author SWEEP_BOT) whose head has no review although its code was never reviewed gets
+# one (mm#10187, 2026-12-30: review of 207a499 waited for CI and was replaced by two merges of develop made through update-branch, which the relay does not forward for a
+# bot's pull request, and no head was reviewed for 2 h). The head counts as reviewed when a review of the factory exists for it, a factory review comment came after the green,
+# or the LAST reviewed commit has the same own change (own_diff_sig): a merge of develop alone never starts another review of the same diff. At most REREVIEW_MAX per tick,
+# only after REREVIEW_MIN_MIN minutes of green (the normal path has had its chance); the dispatcher still keeps one run per pull request and commit and its daily limit.
+# REREVIEW_STALE=off turns it off; DRY_RUN only logs.
+REREVIEW_DONE=0
+REREVIEW_TRIES=0
+rereview_stale_head() {
+  local repo="$1" pr="$2" checks="$3" comments="$4" now="$5" n sha branch author draft labels base green_at reviews last_sha sig_head sig_last engines
+  [ "${REREVIEW_STALE:-on}" = off ] && return 0
+  n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; author="$(jq -r '.author // ""' <<<"$pr")"
+  base="$(jq -r '.base // ""' <<<"$pr")"; draft="$(jq -r '.draft // false' <<<"$pr")"; labels="$(jq -c '.labels // []' <<<"$pr")"
+  case "$branch" in issue-*) ;; *) return 0 ;; esac
+  [ "$author" = "$SWEEP_BOT" ] && [ "$draft" != true ] && [ -n "$base" ] || return 0
+  jq -e 'any(.[]; . == "ai:needs-human" or . == "ai:working" or . == "ai:done" or . == "ai:backlog")' <<<"$labels" >/dev/null && return 0
+  green_at="$(checks_green "$checks" "$(cancel_ok_regex "$repo")")"
+  [ -n "$green_at" ] && [ $(( now - $(date -d "$green_at" +%s) )) -gt $(( ${REREVIEW_MIN_MIN:-10} * 60 )) ] || return 0
+  jq -e --arg bot "$SWEEP_BOT" --arg since "$green_at" '[.[] | select(.user.login == $bot and .created_at >= $since and ((.body // "") | contains("<!-- factory:review")))] | length > 0' <<<"$comments" >/dev/null && return 0
+  reviews="$(gh_to api --paginate "repos/${repo}/pulls/${n}/reviews?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
+  jq -e --arg sha "$sha" '[.[] | select(.commit_id == $sha)] | length > 0' <<<"$reviews" >/dev/null && return 0
+  # the newest review of the factory (any commit): the diff it saw
+  last_sha="$(jq -r --arg bot "$SWEEP_BOT" '[.[] | select(.user.login == $bot and (.commit_id // "") != "")] | sort_by(.submitted_at) | last | .commit_id // empty' <<<"$reviews")"
+  if [ -n "$last_sha" ]; then
+    sig_head="$(own_diff_sig "$repo" "$base" "$sha")" && sig_last="$(own_diff_sig "$repo" "$base" "$last_sha")" \
+      || { log "$repo#$n: head ${sha:0:7}: the diff against ${base} (or of the last reviewed ${last_sha:0:7}) cannot be read: no review request this tick" >&2; return 0; }
+    if [ "$sig_head" = "$sig_last" ]; then
+      log "$repo#$n: head ${sha:0:7} has no review of its own, but its change is the one reviewed at ${last_sha:0:7} (only the base merged in): no new review"; return 0
+    fi
+  fi
+  if [ "$REREVIEW_DONE" -ge "${REREVIEW_MAX:-2}" ] || [ "$REREVIEW_TRIES" -ge "${REREVIEW_TRY_MAX:-4}" ]; then log "$repo#$n: head ${sha:0:7} was never reviewed, over REREVIEW_MAX: next tick"; return 0; fi
+  engines="$(pr_engines "$repo" "$n")"
+  if ! grep -qE '^(implement|ci-fix|fix) ' <<<"$engines"; then
+    log "$repo#$n: head ${sha:0:7} was never reviewed, but the pull request names no implementing engine: no automatic review (a person comments @ai review)" >&2; return 0
+  fi
+  if [ "$DRY_RUN" = true ]; then log "$repo#$n: would request the review of ${sha:0:7} (green since $green_at, ${last_sha:+last reviewed ${last_sha:0:7}, }code changed)"; REREVIEW_DONE=$((REREVIEW_DONE + 1)); return 0; fi
+  log "$repo#$n: head ${sha:0:7} green since $green_at, never reviewed (${last_sha:+last reviewed ${last_sha:0:7}, }code changed): requesting the review"
+  REREVIEW_TRIES=$((REREVIEW_TRIES + 1))
+  if rereview_send "$repo" "$n" "$sha" "$engines"; then REREVIEW_DONE=$((REREVIEW_DONE + 1)); else log "$repo#$n: the review request failed" >&2; fi
+}
+
 # stall_rel N PRS: the numbers that belong to the item N: itself, the factory pull requests of an issue (issue-<n>-*), and for a pull request the issue of its branch and its sibling pull requests
 stall_rel() {
   jq -c --argjson n "$1" '([.[] | select(.n == $n) | .branch | capture("^issue-(?<k>[0-9]+)-")? | .k | tonumber] | first) as $k
@@ -532,6 +607,7 @@ sweep_repo() {
     red_all="$(red_settled "$checks")"
     comments="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { STALL_COMPLETE=false; log "$repo#$n: cannot read comments" >&2; continue; }
     stall_pr "$repo" "$pr" "$checks" "$comments" "$now"
+    rereview_stale_head "$repo" "$pr" "$checks" "$comments" "$now"
     # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait, whatever the
     # red state (a dependency PR with a running check, a CI that settled only as cancelled): the 2 h limit must fire in every case
     if pending_at="$(rerun_pending "$comments" "$sha")"; then

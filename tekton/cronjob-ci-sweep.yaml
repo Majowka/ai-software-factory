@@ -31,6 +31,11 @@ spec:
                       name: agent-config
                   - configMap:
                       name: agent-config-ops
+                  # review-gate.sh (rereview_stale_head) and llm-slot.sh (reviewer routing)
+                  - configMap:
+                      name: agent-config-review
+                  - configMap:
+                      name: agent-config-runtime
                   # ci-cancel-ok--<repo>.txt (cancelled checks that are not failures) lives in the repository's ConfigMap
                   - configMap:
                       name: agent-config-repo-mesh-manager
@@ -58,6 +63,13 @@ spec:
                   value: "Majowka/ai-software-factory"
                 - name: HOME
                   value: /tmp
+                # signs the event factory_review of rereview_stale_head (a green head that was never reviewed)
+                - name: FACTORY_WEBHOOK_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-webhook-secret
+                      key: secret
+                      optional: true
                 - name: NAMESPACE
                   valueFrom:
                     fieldRef:
