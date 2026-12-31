@@ -671,7 +671,7 @@ spec:
                 aw_until="$(sed -n 's/^CLAUDE_API_WORK_UNTIL=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                 aw_cap="$(sed -n 's/^CLAUDE_API_WORK_DAY_USD=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                 aw_end="$([ -z "$aw_until" ] || date -u -d "$aw_until" +%s 2>/dev/null || true)"
-                aw_spent="$([ "${sp_code:-}" = 200 ] && jq -r --arg d "ai-factory/work-day-$(date -u +%F)" '.metadata.annotations[$d] // "0"' /tmp/claude-api-spend.json 2>/dev/null || true)"
+                aw_spent="$([ "${sp_code:-}" = 200 ] && jq -r --arg d "ai-factory/work-day-$(date -u +%F)" '.metadata.annotations[$d] // empty' /tmp/claude-api-spend.json 2>/dev/null || true)"
                 if [[ "$aw_end" =~ ^[0-9]+$ ]] && [[ "$aw_cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$aw_spent" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "$(date +%s)" -lt "$aw_end" ] \
                   && awk -v s="$aw_spent" -v c="$aw_cap" 'BEGIN{exit !(s < c)}'; then
                   api_work=1

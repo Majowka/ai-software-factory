@@ -338,6 +338,19 @@ llm_pace_score() {
   fi
   echo "$v"
 }
+# llm_work_day_usd: plan / implement / fix spend of today (UTC) on claude-api, annotation ai-factory/work-day-<date> of Lease claude-api-spend (claude-api-budget).
+# Prints it and returns 0; returns 1 (prints nothing) when the Lease or the annotation is missing or unreadable: the caller treats that as closed.
+llm_work_day_usd() {
+  local out code v
+  [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || return 1
+  out="$(mktemp)"
+  code="$(_llm_curl GET "$out" 10 "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend")"
+  [ "$code" = 200 ] || { rm -f "$out"; return 1; }
+  v="$(jq -r --arg d "ai-factory/work-day-$(date -u +%F)" '.metadata.annotations[$d] // empty' "$out" 2>/dev/null)"
+  rm -f "$out"
+  [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  echo "$v"
+}
 # llm_pace_zero <engine>: exit 0 when the score is known and 0 (over the pace); a score that is unknown or above 0 is not zero
 llm_pace_zero() { local v; v="$(llm_pace_score "$1")" || return 1; awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; }
 # llm_engine_score <opencode|claude-api|claude|agy>: how much of the engine may be used now, 0..1 (the one place of the blocks and the pace; the review

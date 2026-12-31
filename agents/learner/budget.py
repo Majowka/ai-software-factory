@@ -323,8 +323,8 @@ def main(env=os.environ, now=None):
         if k not in incomplete:  # an incomplete day is not cached
             ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
     for k, v in work.items():  # plan / implement / fix spend of today and yesterday (the dispatcher's work lane ceiling, routing.env CLAUDE_API_WORK_DAY_USD)
-        if k not in incomplete:
-            ann[f"ai-factory/work-day-{k}"] = f"{v:.4f}"
+        # an incomplete day removes the counter (the dispatcher reads a missing one as unreadable and shuts the lane); the next complete tick writes it again
+        ann[f"ai-factory/work-day-{k}"] = None if k in incomplete else f"{v:.4f}"
     for k in state:  # older work days are dropped
         if k.startswith("ai-factory/work-day-") and k[len("ai-factory/work-day-"):] not in work:
             ann[k] = None

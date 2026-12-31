@@ -240,6 +240,37 @@ class Cycle(unittest.TestCase):
         total, days, inc = B.month_spend(Log(), dt.date(2027, 1, 3), {}, since=dt.date(2026, 12, 30))
         self.assertEqual((total, sorted(days)), (5.0, ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"]))
 
+    def test_main_writes_work_day_and_drops_it_when_the_day_is_incomplete(self):
+        class Log:
+            bad = False
+            def __init__(self, *a): pass
+            def list_keys(self, prefix): return [prefix + "a.json", prefix + "b.json"]
+            def get_json(self, key):
+                if Log.bad and key.endswith("b.json"):
+                    raise ValueError("unreadable")
+                return {"agents": [{"task": "plan", "ran": ["claude-api haiku"], "usd": 1.0}, {"task": "review", "ran": ["claude-api sonnet"], "usd": 2.0}]}
+        env = {"BUDGET_USD": "100", "DRY_RUN": "false", "RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "b"}
+        now = dt.datetime(2026, 12, 31, 12, tzinfo=dt.timezone.utc)
+        orig = (B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note, B.retry)
+        out = []
+        try:
+            B.learner.RunLog = Log
+            B.retry = lambda fn, tries=4, base=1.0, sleep=None: fn()
+            B.write_note = lambda *a: None
+            B.clear_note = lambda *a: False
+            for bad in (False, True):
+                Log.bad = bad
+                written = {}
+                B.read_state = lambda ns: {"ai-factory/work-day-2026-12-31": "9.9999"}
+                B.write_state = lambda ns, ann, w=written: w.update(ann)
+                B.main(env, now)
+                out.append(written)
+        finally:
+            B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note, B.retry = orig
+        self.assertEqual(out[0]["ai-factory/work-day-2026-12-31"], "2.0000")  # two objects, one plan of 1.0 each: the review is not counted
+        self.assertIn("ai-factory/work-day-2026-12-31", out[1])
+        self.assertIsNone(out[1]["ai-factory/work-day-2026-12-31"])  # incomplete: the old counter is removed, not kept
+
     def test_used_up_cycle_blocks_until_the_next_start(self):
         s, e = self.c(25, 2026, 12, 26)
         self.assertEqual(B.decide(100, 100, 80, 0, NOW, e), ("blocked", self.u(2027, 1, 25)))

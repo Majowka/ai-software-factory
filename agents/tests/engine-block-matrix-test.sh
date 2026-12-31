@@ -303,6 +303,7 @@ work_lane() { # <on|off> <until offset seconds|-> <work spent usd|-> : routing.e
   cp "$D/routing.env.prod" "$D/routing.env"
   printf 'CLAUDE_API_WORK=%s\nCLAUDE_API_WORK_UNTIL="%s"\nCLAUDE_API_WORK_DAY_USD=3\n' "$1" "$([ "$2" = - ] || now_iso "$2")" >> "$D/routing.env"
   if [ "$3" = - ]; then rm -f "$D/leases/claude-api-spend.json"
+  elif [ "$3" = none ]; then jq -n '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30"}}, spec: {}}' > "$D/leases/claude-api-spend.json"
   else jq -n --arg d "ai-factory/work-day-$(date -u +%F)" --arg v "$3" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": "30", ($d): $v}}, spec: {}}' > "$D/leases/claude-api-spend.json"; fi
 }
 set_blocks opencode claude agy-gemini agy-claude
@@ -315,6 +316,9 @@ started pr-review-agent-run-rev && ! started issue-agent-run-code && ! started p
 work_lane on 7200 -; dispatch
 ! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
   && ok "work lane, no spend Lease (counter unreadable): shut (fail closed)" || bad "work lane without a counter: $(grep -E 'LLM|started|work lane' "$D/out.log")"
+work_lane on 7200 none; dispatch
+! started issue-agent-run-code && ! started pr-comment-agent-run-fix && grep -q "work lane: shut" "$D/out.log" \
+  && ok "work lane, Lease readable but today's work-day annotation missing (UTC midnight, an incomplete day): shut, a missing counter is not zero" || bad "work lane without today's annotation: $(grep -E 'started|work lane' "$D/out.log")"
 work_lane on -60 0; dispatch
 ! started issue-agent-run-code && grep -q "work lane: shut" "$D/out.log" && ok "work lane after CLAUDE_API_WORK_UNTIL: shut by itself" || bad "work lane ended: $(grep -E 'LLM|started|work lane' "$D/out.log")"
 work_lane on - 0; dispatch
