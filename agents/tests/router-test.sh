@@ -95,7 +95,7 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
   ( source "$w/h.sh"
     claude_api_ready() { [ -n "${ANTHROPIC_API_KEY:-}" ]; }
     source "$w/router.sh"
-    eval "$(awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print } /^claude_api_work_task\(\) \{/ { print } /^claude_api_work_(active|agy_first)\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "$cm_agent_run")"
+    eval "$(awk '/^claude_api_task_(ok|listed)\(\) \{/ { print } /^claude_api_open\(\) \{/ { print } /^claude_api_work_task\(\) \{/ { print } /^claude_api_work_(active|agy_first)\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "$cm_agent_run")"
     llm_work_day_usd() { [ "${WORK_USD:-0}" = unread ] && return 1; echo "${WORK_USD:-0}"; }
     llm_block_until() { case "$1:$CB" in claude:hard|claude-soft:hard) echo 9999999999 ;; opencode:*) echo 9999999999 ;; agy-*) [ -n "${AGY_BLOCKED:-}" ] && echo 9999999999 || echo 0 ;; *) echo 0 ;; esac; }
     eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"

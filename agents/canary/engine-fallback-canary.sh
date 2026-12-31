@@ -92,7 +92,7 @@ for blocked in "${SCENARIOS[@]}"; do
   t0="$(date +%s)"
   ( export NAMESPACE="$SIM_NS" OK_FILE="$work/ok" CLOSED_FILE="$work/closed.txt" TASK_OF_FILE="$work/task-of.txt" HOME="$work/tmp" POLL_SECONDS="$poll" RECONCILE_MAX_AGE=0
     # shellcheck disable=SC1090
-    source "$work/env.sh"; export NAMESPACE="$SIM_NS"
+    source "$work/env.sh"; export NAMESPACE="$SIM_NS" FREE_EGRESS_REQUIRE_FIT=0   # the canary SA reads no nodes/pods (and the sim namespace has none): without a reading #954 would pin no Free egress route
     # the dispatch script keeps its state in /tmp/*: a private scratch directory per scenario instead of the real /tmp
     timeout "$SCENARIO_TIMEOUT_S" bash -c "$(sed "s#/tmp/#$work/tmp/#g" "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
   read -r eng cap <<<"$(ef_expect " $blocked " "$ROUTING_ENV")"
@@ -151,7 +151,7 @@ resume_round() { # blocked engines...: one dispatch round with a single Pending 
   : > "$work/closed.txt"; : > "$work/task-of.txt"; date +%s > "$work/ok"; rm -rf "$work/tmp"; mkdir -p "$work/tmp"
   ( export NAMESPACE="$SIM_NS" OK_FILE="$work/ok" CLOSED_FILE="$work/closed.txt" TASK_OF_FILE="$work/task-of.txt" HOME="$work/tmp" POLL_SECONDS="$poll" RECONCILE_MAX_AGE=0
     # shellcheck disable=SC1090
-    source "$work/env.sh"; export NAMESPACE="$SIM_NS"
+    source "$work/env.sh"; export NAMESPACE="$SIM_NS" FREE_EGRESS_REQUIRE_FIT=0   # the canary SA reads no nodes/pods (and the sim namespace has none): without a reading #954 would pin no Free egress route
     timeout "$SCENARIO_TIMEOUT_S" bash -c "$(sed "s#/tmp/#$work/tmp/#g" "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
   sed -n 's/^[0-9T:Z-]* started \([^ ]*\).*/\1/p' "$work/out.log" | tr '\n' ' '
 }
