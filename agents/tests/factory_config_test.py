@@ -122,7 +122,7 @@ class Fields(unittest.TestCase):
 
     def test_s_limits_clamp_to_operator(self):
         cfg, res = norm("version: 1\nverify:\n  max_fix_attempts: 9\n  self_review_fix_rounds: 5\n  build_timeout_minutes: 600\n")
-        self.assertEqual(cfg["verify"], {"max_fix_attempts": 3, "self_review_fix_rounds": 1, "build_timeout_minutes": 30})
+        self.assertEqual(cfg["verify"], {"max_fix_attempts": 3, "self_review_fix_rounds": 2, "build_timeout_minutes": 30})
         self.assertEqual(len(res.warnings), 3)
         cfg, _ = norm("version: 1\nverify:\n  max_fix_attempts: 0\n  self_review_fix_rounds: 0\n")
         self.assertEqual(cfg["verify"], {"max_fix_attempts": 0, "self_review_fix_rounds": 0})

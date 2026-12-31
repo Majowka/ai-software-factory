@@ -174,13 +174,41 @@ pr_body_refresh() {
   if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
   # The warning at the top is renewed by this run's outcome: gone when the fix made verification pass, there when it still fails.
   # The old block and the one blank line after it are cut out; the rest of the description is not touched.
+  # The factory opened or kept this pull request a draft because of a red verification: the warning block is its mark (a draft that a
+  # person set, or one kept for another reason, has no such block in the description). A green run takes it out of the draft BEFORE the
+  # block is cut out; when that fails the block stays, so the next green run tries again.
+  local keep_red=0
+  if grep -q '^<!-- factory:verify-red:start -->$' <<<"$body"; then
+    pr_undraft_after_green "$repo" "$pr" || keep_red=1
+  fi
+  if [ "$keep_red" = 0 ]; then
   body="$(printf '%s\n' "$body" | awk '/^<!-- factory:verify-red:start -->$/ { skip = 1; next }
     skip == 1 { if ($0 ~ /^<!-- factory:verify-red:end -->$/) skip = 2; next }
     skip == 2 { skip = 0; if ($0 == "") next }
     { print }')"
+  fi
   if [ -f "${PR_BODY_OUT:-/workspace/out}/verify-failed" ]; then
     body="$(printf '%s\n' "$body" | CAUTION="$(pr_body_caution)" awk 'NR == 1 { print; print ""; print ENVIRON["CAUTION"]; next } { print }')"
   fi
   body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
   gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
+}
+# pr_undraft_after_green REPO PR: a fix run that made verification pass takes the pull request out of the draft that the red verification
+# put it in (a draft gets only the quick CI jobs and no automatic review: mm#10133). Only when verification ran in this run and left no
+# blocker (no verify-failed; a self-review blocker, a red build and a refused edit all write it).
+# Succeeds when the warning block may go: the build is red again (the block is renewed anyway), the PR is no draft or the draft is lifted.
+# Fails when the draft cannot be settled in this run (no verification note, lookup or `gh pr ready` failed): the caller keeps the block,
+# so a later green run tries again.
+pr_undraft_after_green() {
+  local repo="$1" pr="$2" out="${PR_BODY_OUT:-/workspace/out}" draft
+  [ -f "$out/verify-failed" ] && return 0
+  [ -s "$out/verify-note.md" ] || return 1
+  draft="$(gh api "repos/${repo}/pulls/${pr}" --jq '.draft' 2>/dev/null)" || return 1
+  [ "$draft" = true ] || return 0
+  if gh pr ready "$pr" --repo "$repo" >/dev/null 2>&1; then
+    echo "verification passed: the pull request is out of the draft"
+  else
+    echo "the pull request could not be taken out of the draft (retried by the next green run)"
+    return 1
+  fi
 }

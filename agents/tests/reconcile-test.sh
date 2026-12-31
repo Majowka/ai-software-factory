@@ -1432,6 +1432,8 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; echo '{"state":"open","body":""}' > "
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 NEEDS_HUMAN_ASSIGNEE=kamcio2603 mirror_digest "$w/dgf.jsonl" > /dev/null
 grep -q 'Stan `ai:needs-human`' "$w/gh.log" && ! grep -q '@kamcio2603 Stan' "$w/gh.log" && grep -q '### Wymaga człowieka.*_nic_.*### Błędy fabryki.*o/r#40: recenzja: wymagane zmiany' "$w/gh.log" \
   && ok "digest: only factory problems -> nobody is pinged, listed as factory errors" || bad "digest factory only: $(cat "$w/gh.log")"
+# (the self-review section is off without FACTORY_REPOS; it has its own case below)
+saved_repos="${FACTORY_REPOS:-}"; FACTORY_REPOS=
 # Nothing in ai:needs-human: no new issue, the previous one stays
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; echo '{"key":"o/r#98","mirror":"ai:review"}' > "$w/dg0.jsonl"
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
@@ -1458,6 +1460,17 @@ grep -q '^post repos/o/r/issues {' "$w/gh.log" && grep -q 'Runy bez zmian' "$w/g
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; printf 'raise SystemExit(1)\n' > "$w/nc.sh"
 RUN_LOG_URL=u NO_CHANGE_SUMMARY_SCRIPT="$w/nc.sh" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
 [ ! -s "$w/gh.log" ] && ok "digest: a failing no-change script adds nothing" || bad "digest no-change fail: $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/digest.date"
+# The self-review section: pull requests of the last 24 h published with open remarks, found by search; a body that only quotes the words is not counted
+gapi_get() { echo "get $1" >> "$w/gh.log"; case "$1" in search/*) jq -cn '{items: [
+    {number: 5, repository_url: "https://api.github.com/repos/o/r", body: ":warning: **The last self-review still asks for changes.** Review"},
+    {number: 6, repository_url: "https://api.github.com/repos/o/r", body: "quotes: The last self-review still asks for changes"}]}' > "$3" ;;
+  *) echo '{"state":"open","body":""}' > "$3" ;; esac; : > "$4"; echo 200; }
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+FACTORY_REPOS="o/r o/s" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
+grep -q '^get search/issues?per_page=100&q=.*repo%3Ao%2Fr%20repo%3Ao%2Fs' "$w/gh.log" && grep -q 'otwartymi uwagami: 1\..*- o/r#5' "$w/gh.log" && ! grep -q 'o/r#6' "$w/gh.log" \
+  && ok "digest: pull requests published with open self-review remarks are counted" || bad "digest self-review: $(cat "$w/gh.log")"
+FACTORY_REPOS="$saved_repos"
 rm -f "$STATE_DIR/digest.date"
 # A restarted container (empty /tmp): the day on the heartbeat Lease keeps it to one digest
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"

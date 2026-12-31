@@ -920,6 +920,9 @@ spec:
                 fi
               fi
 
+              # An answer only (no file changed, no pull request): a successful run, and a class of the run log, not a gap of the classification
+              [ -s /workspace/out/pr-url.txt ] || { mkdir -p /workspace/out && echo reply-only > /workspace/out/no-change-class; } || true
+
               echo "=== Replying on the issue ==="
               if [ -s /workspace/out/summary.md ]; then
                 # Footer with the tokens and time of the work since the plan (usage-footer.sh)

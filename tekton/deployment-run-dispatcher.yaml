@@ -508,7 +508,7 @@ spec:
                 printf '{"items":[]}\n' > /tmp/egress-notes.json
               fi
               # Free CPU of every node is read at the first Free route of the round (not here: a slow node or pod list must not delay the other starts)
-              rm -f /tmp/egress-fit.json; fit_loaded=""
+              fit_loaded=""   # the file of the last good reading stays when a later read fails
               if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
@@ -558,7 +558,7 @@ spec:
                     # 2026-12-19: 25 runs waited from 17:14Z although the free model was available.
                     fslots="$(sed -n 's/^LLM_SLOTS_OPENCODE_FREE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     if [ "${fslots:-0}" -gt 0 ] 2>/dev/null; then
-                      if [ -r /egress/routes.json ] && ! free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; then
+                      if [ -r /egress/routes.json ] && ! FREE_EGRESS_FIT_FILE=/dev/null free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; then
                         echo "$(date -u +%FT%TZ) LLM: opencode-free has no free egress route (every IP blocked)" >&2
                       else
                         use_fb=opencode-free; free_only=1
@@ -849,7 +849,7 @@ spec:
                   if [ -r /egress/routes.json ]; then
                     if [ -z "$fit_loaded" ]; then
                       # Free CPU per node (allocatable minus pod requests) for the choice: a group whose nodes cannot take a run pod is skipped.
-                      # Read-only (nodes: ClusterRole run-dispatcher-capacity, pods: Role per namespace; list only), 10 s each; not readable or not parsable: no file, every group counts as fitting.
+                      # Read-only (nodes: ClusterRole run-dispatcher-capacity, pods: Role per namespace; list only), 10 s each; not readable or not parsable: the last good file stays, without one nothing is pinned (FREE_EGRESS_REQUIRE_FIT).
                       fit_loaded=1
                       fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json --max-time 10)"
                       # pods of the namespaces that carry run load (Role per namespace, list only): this one and the runners namespace
@@ -870,7 +870,8 @@ spec:
                       fi
                       rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
                     fi
-                    route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
+                    # REQUIRE_FIT: without any reading of the nodes (the file of the last good one stays) nothing is pinned: a pool whose nodes are all cordoned must not get a run
+                    route="$(FREE_EGRESS_REQUIRE_FIT="${FREE_EGRESS_REQUIRE_FIT:-1}" free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
                     if [ -n "$route" ]; then
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
@@ -1041,26 +1042,6 @@ spec:
                   optional: true
             - name: RUN_LOG_REGION
               value: auto
-            # The no-change section of the digest (no_change_summary.py): reads the run log (R2, runs/) with the read-only key of the Secret
-            # factory-run-log-read and the URL of the Secret factory-run-log (as record-run); the section is left out when a Secret is missing.
-            - name: RUN_LOG_URL
-              valueFrom:
-                secretKeyRef:
-                  name: factory-run-log
-                  key: url
-                  optional: true
-            - name: RUN_LOG_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: factory-run-log-read
-                  key: access-key-id
-                  optional: true
-            - name: RUN_LOG_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: factory-run-log-read
-                  key: secret-access-key
-                  optional: true
             # The reconcile token covers only the factory's repositories (the Worker's FACTORY_REPO_IDS:
             # ai-software-factory, mesh-manager, infrastructure) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
             # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
