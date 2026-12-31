@@ -18,11 +18,6 @@ pr_meta() {
   # are marked not met by the self-review of verify (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
   PR_CRITERIA_GAP=""
   case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac
-  # The task itself forbids closing the issue ("Refs, never Resolves"): a rule of code, not of the prompt (only ever makes the keyword safer)
-  if [ "$PR_KEYWORD" = "Resolves" ] && [ -s "${ISSUE_FILE:-/workspace/issue.txt}" ] \
-    && grep -qiE '(never|not|no)[[:space:]]+`?(resolves|closes|fixes)\b' "${ISSUE_FILE:-/workspace/issue.txt}"; then
-    PR_KEYWORD="Refs"; echo "pr-meta: the task says Refs, never Resolves -> Refs" >&2
-  fi
   if [ "$PR_KEYWORD" = "Resolves" ] && [ "${CRITERIA_GATE:-enforce}" = "enforce" ]; then
     PR_CRITERIA_GAP="$(criteria_gap)"
     [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not met according to the self-review: $PR_CRITERIA_GAP -> Refs" >&2; }

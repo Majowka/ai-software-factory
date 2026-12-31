@@ -115,15 +115,6 @@ printf 'VERDICT: ok\n\nRequested points:\n- [x] a: f.py:3\n- [ ] radio check: no
 [ -n "$(criteria_gap)" ] || fail "criteria_gap: an unchecked requested point must be a gap"
 printf 'VERDICT: ok\n\nRequested points:\n- [x] a: f.py:3\n' > "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: met requested points give no gap"
-# the issue says "Refs, never Resolves": the keyword is Refs whatever the agent says
-issue_fixture="$(mktemp)"; printf '# Issue #1: x\n\n`Refs #5`, never `Resolves`.\n' > "$issue_fixture"; export ISSUE_FILE="$issue_fixture"
-printf 'VERDICT: ok\n' > "$out_dir/self-review.md";
-pr_meta "feat: fb" 2>/dev/null >/dev/null
-[ "$PR_KEYWORD" = "Refs" ] || fail "pr_meta: an issue that says never Resolves must give Refs (got $PR_KEYWORD)"
-printf '# Issue #1: x\n\nResolves nothing special.\n' > "$issue_fixture"
-pr_meta "feat: fb" 2>/dev/null >/dev/null
-[ "$PR_KEYWORD" = "Resolves" ] || fail "pr_meta: an ordinary issue keeps Resolves (got $PR_KEYWORD)"
-unset ISSUE_FILE
 plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
 # a criterion that the plan marks "Not testable" is no gap (it cannot be checked by the factory); the others still are
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [ ] 2. b\n- [ ] 4. d\n' > "$out_dir/self-review.md"
