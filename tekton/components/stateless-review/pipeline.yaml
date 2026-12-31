@@ -778,14 +778,14 @@ spec:
               echo "The review of ${ENG} did not read part(s) ${DIFF_MISSING} of the diff: one completion pass"
               cp /workspace/out/review.md /tmp/review.md.first; cp -f /workspace/out/review.json /tmp/review.json.first 2>/dev/null || true
               CPROMPT="Your review of the pull request in /workspace/review-context.md did not read part(s) ${DIFF_MISSING} of the diff: the receipt of each is missing from read_parts of /workspace/out/review.json. The parts are /workspace/diff-parts/part-NNN.diff and are listed in /workspace/diff-index.md. Read ONLY the missing part(s) in full (Read each file), then update /workspace/out/review.json (keep every remark and the receipts you already have, add the receipts of the parts you now read, add remarks about them, correct the verdict) and /workspace/out/review.md. Do not list a receipt you did not see. Do not modify, commit or push repository files and do not run gh."
-              RC2=0
-              AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 15m /workspace/review.log - <<<"$CPROMPT" || RC2=$?
+              RC=0
+              AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 15m /workspace/review.log - <<<"$CPROMPT" || RC=$?
               if [ ! -s /workspace/out/review.md ] || ! jq -e . /workspace/out/review.json >/dev/null 2>&1; then
                 echo "The completion pass left no valid review: the first review stays"
                 cp /tmp/review.md.first /workspace/out/review.md; [ -f /tmp/review.json.first ] && cp /tmp/review.json.first /workspace/out/review.json
               fi
               DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS_KEPT")"
-              echo "After the completion pass (exit ${RC2}) the review has not read: ${DIFF_MISSING:-nothing}"
+              echo "After the completion pass (exit ${RC}) the review has not read: ${DIFF_MISSING:-nothing}"
             else
               echo "The review read every part of the diff"
             fi
