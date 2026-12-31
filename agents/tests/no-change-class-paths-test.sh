@@ -25,4 +25,9 @@ done
 if grep -n 'PUSH_OUT="$(git fetch' "$f" >/dev/null; then fail "a fetch must not overwrite PUSH_OUT"; fi
 first="$(grep -n 'PUSH_ERR="\$PUSH_OUT"$' "$f" | head -1 | cut -d: -f1)"; loop="$(grep -n 'for _try in 1 2 3' "$f" | head -1 | cut -d: -f1)"
 [ -n "$first" ] && [ "$first" -lt "$loop" ] || fail "PUSH_ERR of the first push must be set before the loop ($first, $loop)"
+# every rejected retry inside the loop records its own output (not only the first push before the loop)
+inloop="$(grep -n 'PUSH_OK=0; PUSH_ERR="\$PUSH_OUT"' "$f" | head -1 | cut -d: -f1)"
+[ -n "$inloop" ] && [ "$inloop" -gt "$loop" ] || fail "a rejected retry must set PUSH_ERR inside the loop ($inloop, $loop)"
+fetchl="$(grep -n 'PUSH_ERR="\$FETCH_OUT"' "$f" | head -1 | cut -d: -f1)"
+[ -n "$fetchl" ] && [ "$fetchl" -gt "$loop" ] || fail "a failed fetch must set PUSH_ERR inside the loop ($fetchl, $loop)"
 echo "no-change-class paths OK"
