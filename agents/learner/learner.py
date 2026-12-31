@@ -860,6 +860,13 @@ def main(env=os.environ, now=None):
         perf = perf_stats([e for e in entries if not excluded(e, registry)], now_utc(now), incomplete=bool(capped))
         report += "\n\n" + render_perf(perf)
         extra = bug_issues(perf)
+        try:  # token use by engine x step x size (tokens_report.py, the run log only); fail-open: the daily report goes on without it
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import tokens_report
+            ts = tokens_report.token_stats([e for e in entries if not excluded(e, registry)], now_utc(now), task_keys(entries), _finished, incomplete=bool(capped))
+            report += "\n\n" + tokens_report.render_tokens(ts, today, safe)
+        except Exception as ex:
+            print(f"token report failed: {type(ex).__name__}", file=sys.stderr)
         try:
             lease = k8s("GET", f"/apis/coordination.k8s.io/v1/namespaces/{ns}/leases/claude-api-spend")
             budget_md = render_budget((lease.get("metadata") or {}).get("annotations") or {})
