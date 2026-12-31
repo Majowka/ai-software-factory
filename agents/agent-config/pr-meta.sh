@@ -18,6 +18,11 @@ pr_meta() {
   # are marked not met by the self-review of verify (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
   PR_CRITERIA_GAP=""
   case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac
+  # The task itself forbids closing the issue ("Refs, never Resolves"): a rule of code, not of the prompt (only ever makes the keyword safer)
+  if [ "$PR_KEYWORD" = "Resolves" ] && [ -s "${ISSUE_FILE:-/workspace/issue.txt}" ] \
+    && grep -qiE '(never|not|no)[[:space:]]+`?(resolves|closes|fixes)\b' "${ISSUE_FILE:-/workspace/issue.txt}"; then
+    PR_KEYWORD="Refs"; echo "pr-meta: the task says Refs, never Resolves -> Refs" >&2
+  fi
   if [ "$PR_KEYWORD" = "Resolves" ] && [ "${CRITERIA_GATE:-enforce}" = "enforce" ]; then
     PR_CRITERIA_GAP="$(criteria_gap)"
     [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not met according to the self-review: $PR_CRITERIA_GAP -> Refs" >&2; }
@@ -49,7 +54,7 @@ criteria_gap() {
 criteria_gap_raw() {
   local sr="$1"
   # heading forms (any case): "Acceptance criteria:", "### Acceptance Criteria:", "**Acceptance criteria**:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
-  awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
+  awk 'tolower($0) ~ /^[[:space:]#*]*(acceptance criteria|requested points)[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
        f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
        f && /^[[:space:]]*$/ {next}
        f {f=0}' "$sr"
