@@ -144,6 +144,35 @@ printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n- [ ] 5. e\n- [ ] 6. f\
 rm -f "$plan_fixture"; unset PLAN_FILE
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
+# multi-part task: an earlier partial pull request (timeline) + no confirmed criteria -> Refs; confirmed criteria -> Resolves; read failure -> unchanged
+printf 'title: fix(x): y\n' > "$out_dir/pr.txt"
+export ISSUE_NUMBER=7 REPO_FULL_NAME=o/r
+gh() { echo 319; }
+printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
+[ "$(criteria_met_count)" = "0" ] || fail "criteria_met_count: no list must be 0"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Refs" ] || fail "earlier partial PR and no confirmed criteria must give Refs (got $PR_KEYWORD)"
+PARTIAL_PRIOR_GATE=observe pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "partial-prior gate observe must not change the keyword"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [x] 2. b\n' > "$out_dir/self-review.md"
+[ "$(criteria_met_count)" = "2" ] || fail "criteria_met_count: expected 2, got $(criteria_met_count)"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "earlier partial PR but all criteria met must give Resolves (got $PR_KEYWORD)"
+gh() { :; }
+printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "no earlier partial PR: keyword must stay Resolves (got $PR_KEYWORD)"
+# an unchecked criterion counts even when the plan marks it "Not testable" (the stricter gate wants every listed criterion confirmed)
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. code\n- [ ] 2. hardware\n' > "$out_dir/self-review.md"
+plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
+printf '### Acceptance criteria\n1. code \xe2\x80\x94 Test: t\n2. hardware \xe2\x80\x94 Not testable: real hardware\n' > "$plan_fixture"
+[ -z "$(criteria_gap)" ] || fail "fixture: the ordinary gate must skip the Not testable criterion (got '$(criteria_gap)')"
+[ "$(criteria_met_count)" = "0" ] || fail "criteria_met_count: an unchecked Not testable criterion must give 0"
+rm -f "$plan_fixture" "$out_dir/self-review.md"; unset PLAN_FILE
+gh() { return 1; }
+[ "$(issue_partial_prs o/r 7)" = "0" ] || fail "issue_partial_prs: a failing API read must print exactly one 0"
+unset -f gh; unset ISSUE_NUMBER REPO_FULL_NAME
+
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
 
 # pr_body_splice: a later fix replaces only the agent part of the factory's description (from "### What changed and why" to
