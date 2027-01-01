@@ -2192,6 +2192,21 @@ tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#90 .*queue-noted.*--arg run pr-comme
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
 QUEUE_NOTE=0 queue_note_tick; : > "$w/gh.log"; QUEUE_NOTE=0 queue_note_tick
 [ ! -s "$w/gh.log" ] && ok "queue note: QUEUE_NOTE=0 posts nothing" || bad "queue switch"
+# A resume that waits for an engine reset says so, with the earliest known reset, not "free slot"; only with every engine blocked
+qn_soon=$((now + 3600)); qn_pool=$((now + 7200)); qn_late=$((now + 864000))
+qn_blocks() { jq -n --args '{items: [$ARGS.positional[] | split("=") | {metadata: {labels: {"ai-factory/llm-block": .[0]},
+  annotations: {"ai-factory/until": (.[1] | tonumber | todate)}}}]}' "$@"; }
+kapi() { case "$2" in *task-lease*) qn_leases > "$3" ;; *llm-block*) cp "$w/qn-b.json" "$3" ;; *) echo '{}' > "$3" ;; esac; echo 200; }
+qn_run pr-comment-agent-run-q96 o/r#96 200 | jq -c --argjson nb "$qn_late" '.not_before = $nb' > "$STATE/runs.jsonl"
+# agy: its own block ends first, both pools later -> agy is open at the pools' reset, which is the earliest
+qn_blocks "opencode=$qn_late" "claude=$qn_late" "agy=$qn_soon" "agy-gemini=$qn_pool" "agy-claude=$qn_late" > "$w/qn-b.json"
+: > "$w/gh.log"; queue_note_tick > "$w/qn.out" 2>&1
+grep "issues/96/" "$w/gh.log" | grep -q "not for a free slot.*reset is $(date -u -d "@$qn_pool" '+%F %H:%M UTC')" && grep -q "waits for a model engine" "$w/qn.out" \
+  && ok "queue note: a resume waiting for an engine names the earliest reset (agy pools counted), not a slot" || bad "queue engine: $(cat "$w/gh.log" "$w/qn.out")"
+qn_blocks "agy=$qn_soon" > "$w/qn-b.json"; : > "$w/gh.log"; queue_note_tick > "$w/qn.out" 2>&1
+grep "issues/96/" "$w/gh.log" | grep -q "free slot or for a model engine" \
+  && ok "queue note: a future not-before with an open engine claims no exhaustion" || bad "queue open engine: $(cat "$w/gh.log" "$w/qn.out")"
+kapi() { case "$2" in *task-lease*) qn_leases > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
 
 # Real tl_write over a Lease kept in a file: the noted epoch is stored as the drop's epoch, a second tick posts nothing
 ( source "$repo_root/agents/reconcile/task-lease.sh"
