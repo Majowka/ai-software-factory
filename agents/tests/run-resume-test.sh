@@ -151,7 +151,29 @@ awk '/REVIEW_MODE" = observe/{o=NR} /pod-start\|evicted\|image-pull\|network/{k=
 grep -q 'authorize failed: no failure comment, no resume' "$rf" || fail "report-failure: a failed authorize must be skipped inside the task (the pipeline no longer has the when)"
 awk '/- name: report-failure/{f=1} f&&/tasks.authorize.status/{print "bad"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q bad && fail "report-failure of pr-review-agent must also run when authorize failed (observe: pod start of authorize)"
 grep -q "echo '{}' > \"\$(results.resume.path)\"; else printf" "$rf" || fail "report-failure: the result of an observed review stays {} until its checks pass"
-grep -q 'is closed or no longer at the reviewed commit' "$(dirname "$0")/../reconcile/resume.sh" || fail "resume.sh must recheck the head of an observed review when it creates the resume"
+rs="$(dirname "$0")/../reconcile/resume.sh"
+grep -q 'is closed or no longer at the commit' "$rs" || fail "resume.sh must recheck the head of an observed review when it creates the resume"
+# every resume of a run about a pull request (not only the observed review) must see the PR open and at the commit of the run
+# (mm#10250/#10269/#10270, infrastructure#2539: resumes and conflict runs worked on merged or already fixed PRs): behaviour of resume_pr_gate
+RS_DIR="$w/rsg"; mkdir -p "$RS_DIR"
+source <(sed -n '/^resume_pr_gate() {/,/^}/p' "$rs")
+PR_CODE=200; PR_JSON='{"state":"open","head":{"sha":"aaaa1111bbbb2222"}}'
+gapi_get() { printf '%s' "$PR_JSON" > "$3"; : > "$4"; echo "$PR_CODE"; }
+gate() { # <name> <expected> <annotation head or ""> <param head-sha or ""> <mode>: orig run JSON -> resume_pr_gate
+  jq -cn --arg a "$3" --arg h "$4" --arg m "$5" '{metadata: {annotations: (if $a != "" then {"ai-factory/conflict-head": $a} else {} end)},
+    spec: {params: ([{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: "7"}] + (if $h != "" then [{name: "head-sha", value: $h}] else [] end) + (if $m != "" then [{name: "mode", value: $m}] else [] end))}}' > "$w/orig.json"
+  local got; got="$(resume_pr_gate "${6:-pr-comment-agent-x-aaaa1111}" "$w/orig.json")"
+  [ "$got" = "$2" ] || fail "resume_pr_gate: $1: expected $2, got $got"; ok "resume_pr_gate: $1 -> $2"
+}
+gate "open PR, conflict head unchanged" ok aaaa1111 "" ""
+gate "open PR, conflict head moved" gone cccc3333 "" ""
+gate "ci-fix head moved" gone "" cccc3333 ""
+gate "ci-fix head unchanged" ok "" aaaa1111bbbb2222 ""
+gate "no commit named (comment run)" ok "" "" ""
+gate "observed review at its commit" ok "" "" observe "pr-review-agent-r-aaaa1111bbbb-resume1"
+gate "observed review, head moved" gone "" "" observe "pr-review-agent-r-dddd4444eeee-resume1"
+PR_JSON='{"state":"closed","head":{"sha":"aaaa1111bbbb2222"}}'; gate "merged / closed PR" gone "" "" ""
+PR_CODE=502; gate "PR unreadable" unknown "" "" ""
 [ "$(run_head12 pr-review-agent-obs-1471545507-847-e3ad70d6bf08)" = e3ad70d6bf08 ] || fail "run_head12"
 [ "$(run_head12 pr-review-agent-obs-1471545507-847-e3ad70d6bf08-resume1)" = e3ad70d6bf08 ] || fail "run_head12 of a resume"
 [ -z "$(run_head12 pr-review-agent-run-abc)" ] || fail "run_head12 of a non-review name"

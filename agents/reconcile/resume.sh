@@ -72,6 +72,27 @@ resume_fit() {
   p="${p:0:keep}"; printf '%s-%s%s%s\n' "${p%-}" "$h" "$t" "$sfx"
 }
 
+# resume_pr_gate RUN ORIG_JSON: prints ok, gone or unknown for the resume of RUN (ORIG_JSON: the failed PipelineRun). A run about a
+# pull request (params repo-full-name + pr-number) is resumed only while the PR is open and still at the commit of the run: the
+# annotation ai-factory/conflict-head (conflict run), the param head-sha (ci-fix) or the sha in the name (automatic review, mode
+# observe: not in runs.jsonl, so a newer run cannot supersede it). gone: closed / merged / moved on. unknown: GitHub did not answer.
+resume_pr_gate() {
+  local run="$1" orig="$2" orepo onum ohead="" gcode
+  orepo="$(jq -r '[.spec.params[]? | select(.name == "repo-full-name") | .value] | first // ""' "$orig")"
+  onum="$(jq -r '[.spec.params[]? | select(.name == "pr-number") | .value] | first // ""' "$orig")"
+  if [ -z "$orepo" ] || [ -z "$onum" ]; then echo ok; return; fi
+  if jq -e '(.spec.params // []) | any(.name == "mode" and .value == "observe")' "$orig" >/dev/null 2>&1; then
+    ohead="${run%%-resume[0-9]*}"; ohead="${ohead##*-}"
+  else
+    ohead="$(jq -r '(.metadata.annotations["ai-factory/conflict-head"] // ([.spec.params[]? | select(.name == "head-sha") | .value] | first) // "")' "$orig")"
+  fi
+  gcode="$(gapi_get "repos/${orepo}/pulls/${onum}" "" ${RS_DIR}/opr.json ${RS_DIR}/opr.hdr)"
+  if [ "$gcode" != 200 ]; then echo unknown; return; fi
+  if [ "$(jq -r '.state' ${RS_DIR}/opr.json)" != open ] \
+     || { [ -n "$ohead" ] && [[ "$(jq -r '.head.sha' ${RS_DIR}/opr.json)" != "$ohead"* ]]; }; then echo gone; return; fi
+  echo ok
+}
+
 resume_runs() {
   local code run new attempt task seen
   code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
@@ -151,23 +172,15 @@ resume_runs() {
       [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> ${RS_DIR}/resumed.txt
       continue
     fi
-    # An automatic review (mode observe) is not in runs.jsonl, so a newer run of the same PR cannot supersede its resume there: the pull request
-    # must still be open at the head named in the run (...-<head 12>[-resume<n>]) when the resume is created, else a newer review would be cancelled
-    # by an old one (the dispatcher keeps the newest). State unknown: not now, maybe later.
-    if jq -e '(.spec.params // []) | any(.name == "mode" and .value == "observe")' ${RS_DIR}/orig.json >/dev/null 2>&1; then
-      orepo="$(jq -r '[.spec.params[]? | select(.name == "repo-full-name") | .value] | first // ""' ${RS_DIR}/orig.json)"
-      onum="$(jq -r '[.spec.params[]? | select(.name == "pr-number") | .value] | first // ""' ${RS_DIR}/orig.json)"
-      ohead="${run%%-resume[0-9]*}"; ohead="${ohead##*-}"
-      gcode="$(gapi_get "repos/${orepo}/pulls/${onum}" "" ${RS_DIR}/opr.json ${RS_DIR}/opr.hdr)"
-      if [ "$gcode" != 200 ]; then
-        echo "$(date -u +%FT%TZ) not resuming ${run} now: the pull request ${orepo}#${onum} could not be read (HTTP ${gcode})"
-        [ -z "$took" ] || task_resume_give "$task" "$new"; continue
-      fi
-      if [ "$(jq -r '.state' ${RS_DIR}/opr.json)" != open ] || [ "$(jq -r '.head.sha[0:12]' ${RS_DIR}/opr.json)" != "$ohead" ]; then
-        echo "$(date -u +%FT%TZ) not resuming ${run}: ${orepo}#${onum} is closed or no longer at the reviewed commit ${ohead}"
-        [ -z "$took" ] || task_resume_give "$task" "$new"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
-      fi
-    fi
+    # A resume of a run about a pull request starts only when there is still something to do (resume_pr_gate below)
+    # (mm#10250, #10269, #10270, infrastructure#2539, 2026-12-31: resumes and conflict runs worked on merged or fixed PRs)
+    case "$(resume_pr_gate "$run" ${RS_DIR}/orig.json)" in
+      unknown) echo "$(date -u +%FT%TZ) not resuming ${run} now: its pull request could not be read"
+               [ -z "$took" ] || task_resume_give "$task" "$new"; continue ;;
+      gone) echo "$(date -u +%FT%TZ) not resuming ${run}: its pull request is closed or no longer at the commit of the run"
+            # done only when the budget is given back (or none was taken): a failed give is tried again next tick
+            if [ -z "$took" ] || task_resume_give "$task" "$new"; then echo "$new" >> ${RS_DIR}/resumed.txt; fi; continue ;;
+    esac
     # A limit resume waits for an engine that can take it: while every engine (OpenCode Go, Claude Max, claude-api, agy) is used up, its
     # not-before is the nearest `until` of their llm-block Leases, so it is not started (and not failed at once) before then
     if [ "$class" = quota ] || [ "$class" = rate-limit ]; then
@@ -189,6 +202,8 @@ resume_runs() {
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run
           + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end)
+          # The commit a conflict run was made for: the next resume of it (and the guard above) must still see it
+          + (if .metadata.annotations["ai-factory/conflict-head"] then {"ai-factory/conflict-head": .metadata.annotations["ai-factory/conflict-head"]} else {} end)
           + (if ($nb | tonumber) > 0 then {"ai-factory/not-before": ($nb | tonumber | todate)} else {} end))},
       spec: (.spec | .status = "PipelineRunPending")}' ${RS_DIR}/orig.json > ${RS_DIR}/resume.json
     code="$(api POST "${runs_path}" ${RS_DIR}/created.json -H 'Content-Type: application/json' --data @${RS_DIR}/resume.json)"
