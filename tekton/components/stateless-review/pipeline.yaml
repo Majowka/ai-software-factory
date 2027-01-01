@@ -1086,12 +1086,13 @@ spec:
           stage=5
           while [ "$(size)" -gt 2100 ]; do
             if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
+              echo "record-run: summary shrink stage=5-reset size=$(size)->0 dropped=[everything: no agent line left and still over the limit] plan_esc=false"
               summary='{"agents":[],"truncated":true}'
               break
             fi
             before="$summary"
             shrink '.agents |= .[:-1] | .truncated = true'
-            if [ "$summary" = "$before" ]; then summary='{"agents":[],"truncated":true}'; break; fi
+            if [ "$summary" = "$before" ]; then echo "record-run: summary shrink stage=5-reset size=$(size)->0 dropped=[everything: the agent line cut failed] plan_esc=false"; summary='{"agents":[],"truncated":true}'; break; fi
             if [ "$summary" = '{"agents":[],"truncated":true}' ]; then break; fi
           done
           echo "record-run: summary shrink end size=$(size) plan_esc=$(printf '%s' "$summary" | jq -r 'has("plan_esc")' 2>/dev/null || echo ?) truncated=$(printf '%s' "$summary" | jq -r 'has("truncated")' 2>/dev/null || echo ?)"
