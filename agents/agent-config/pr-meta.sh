@@ -33,10 +33,11 @@ pr_meta() {
   echo "pr-meta: title='$PR_TITLE' keyword=$PR_KEYWORD"
 }
 
-# issue_partial_prs REPO ISSUE: how many pull requests that reference the issue carry the factory:partial marker (timeline cross-references).
+# issue_partial_prs REPO ISSUE: how many open or merged pull requests that reference the issue carry the factory:partial marker (timeline cross-references;
+# a closed unmerged one is an abandoned attempt and does not count).
 # 0 when the read fails (the gate then changes nothing: the old behaviour)
 issue_partial_prs() {
-  gh api "repos/$1/issues/$2/timeline?per_page=100" --paginate --jq '.[] | select(.event == "cross-referenced") | select(.source.issue.pull_request != null) | select((.source.issue.body // "") | contains("<!-- factory:partial -->")) | .source.issue.number' 2>/dev/null | sort -u | wc -l | tr -d ' ' || echo 0
+  gh api "repos/$1/issues/$2/timeline?per_page=100" --paginate --jq '.[] | select(.event == "cross-referenced") | select(.source.issue.pull_request != null) | select(.source.issue.state == "open" or .source.issue.pull_request.merged_at != null) | select((.source.issue.body // "") | contains("<!-- factory:partial -->")) | .source.issue.number' 2>/dev/null | sort -u | wc -l | tr -d ' ' || echo 0
 }
 # criteria_met_count [SELF_REVIEW]: number of `- [x]` acceptance criteria in the self-review; 0 also when criteria_gap is not empty
 criteria_met_count() {
