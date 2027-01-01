@@ -168,7 +168,7 @@ plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
 printf '### Acceptance criteria\n1. code \xe2\x80\x94 Test: t\n2. hardware \xe2\x80\x94 Not testable: real hardware\n' > "$plan_fixture"
 [ -z "$(criteria_gap)" ] || fail "fixture: the ordinary gate must skip the Not testable criterion (got '$(criteria_gap)')"
 [ "$(criteria_met_count)" = "0" ] || fail "criteria_met_count: an unchecked Not testable criterion must give 0"
-rm -f "$plan_fixture"; unset PLAN_FILE
+rm -f "$plan_fixture" "$out_dir/self-review.md"; unset PLAN_FILE
 gh() { return 1; }
 [ "$(issue_partial_prs o/r 7)" = "0" ] || fail "issue_partial_prs: a failing API read must print exactly one 0"
 unset -f gh; unset ISSUE_NUMBER REPO_FULL_NAME
