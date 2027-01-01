@@ -22,7 +22,29 @@ pr_meta() {
     PR_CRITERIA_GAP="$(criteria_gap)"
     [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not met according to the self-review: $PR_CRITERIA_GAP -> Refs" >&2; }
   fi
+  # A task that already has a partial pull request (`Refs #N` + factory:partial, open or merged) is a multi-part task: a later part says
+  # `Resolves` only when the self-review lists the acceptance criteria and marks every one met. Without that list the agent's own word
+  # "full" closed mm#10257 after part B (#10319, 2026-01-01 04:59Z), the issue was reopened by hand 27 min later.
+  if [ "$PR_KEYWORD" = "Resolves" ] && [ "${PARTIAL_PRIOR_GATE:-enforce}" = "enforce" ] && [ -n "${ISSUE_NUMBER:-}" ] && [ -n "${REPO_FULL_NAME:-}" ]; then
+    if [ "$(issue_partial_prs "$REPO_FULL_NAME" "$ISSUE_NUMBER")" -gt 0 ] && [ "$(criteria_met_count)" -eq 0 ]; then
+      PR_KEYWORD="Refs"; echo "pr-meta: the issue has an earlier partial pull request and the self-review confirms no acceptance criteria -> Refs" >&2
+    fi
+  fi
   echo "pr-meta: title='$PR_TITLE' keyword=$PR_KEYWORD"
+}
+
+# issue_partial_prs REPO ISSUE: how many pull requests that reference the issue carry the factory:partial marker (timeline cross-references).
+# 0 when the read fails (the gate then changes nothing: the old behaviour)
+issue_partial_prs() {
+  gh api "repos/$1/issues/$2/timeline?per_page=100" --paginate --jq '.[] | select(.event == "cross-referenced") | select(.source.issue.pull_request != null) | select((.source.issue.body // "") | contains("<!-- factory:partial -->")) | .source.issue.number' 2>/dev/null | sort -u | wc -l | tr -d ' ' || echo 0
+}
+# criteria_met_count [SELF_REVIEW]: number of `- [x]` acceptance criteria in the self-review; 0 also when criteria_gap is not empty
+criteria_met_count() {
+  local sr="${1:-/workspace/out/self-review.md}"
+  [ -s "$sr" ] || { echo 0; return 0; }
+  [ -z "$(criteria_gap "$sr")" ] || { echo 0; return 0; }
+  awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
+       f && /^[[:space:]]*[-*][[:space:]]+\[[xX]\]/ {n++; next} f && /^[[:space:]]*$/ {next} f {f=0} END{print n+0}' "$sr"
 }
 
 # criteria_gap [SELF_REVIEW]: the numbers of the acceptance criteria that the self-review of verify marks NOT met, as "2 4":

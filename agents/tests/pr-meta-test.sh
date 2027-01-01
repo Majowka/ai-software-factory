@@ -144,6 +144,26 @@ printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n- [ ] 5. e\n- [ ] 6. f\
 rm -f "$plan_fixture"; unset PLAN_FILE
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
+# multi-part task: an earlier partial pull request (timeline) + no confirmed criteria -> Refs; confirmed criteria -> Resolves; read failure -> unchanged
+printf 'title: fix(x): y\n' > "$out_dir/pr.txt"
+export ISSUE_NUMBER=7 REPO_FULL_NAME=o/r
+gh() { echo 319; }
+printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
+[ "$(criteria_met_count)" = "0" ] || fail "criteria_met_count: no list must be 0"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Refs" ] || fail "earlier partial PR and no confirmed criteria must give Refs (got $PR_KEYWORD)"
+PARTIAL_PRIOR_GATE=observe pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "partial-prior gate observe must not change the keyword"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [x] 2. b\n' > "$out_dir/self-review.md"
+[ "$(criteria_met_count)" = "2" ] || fail "criteria_met_count: expected 2, got $(criteria_met_count)"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "earlier partial PR but all criteria met must give Resolves (got $PR_KEYWORD)"
+gh() { :; }
+printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "no earlier partial PR: keyword must stay Resolves (got $PR_KEYWORD)"
+unset -f gh; unset ISSUE_NUMBER REPO_FULL_NAME
+
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
 
 # pr_body_splice: a later fix replaces only the agent part of the factory's description (from "### What changed and why" to
