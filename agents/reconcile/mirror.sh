@@ -186,9 +186,13 @@ mirror_want() {
       elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
       elif $f.pending then out("ai:queued"; "w kolejce")
-      elif (($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:queued"; "wznowienie")
+      # A scheduled resume / engine limit of the LAST outcome only queues while a resume can still come: a run keyed by a pull request (pr-review-agent,
+      # pr-comment-agent) is not resumed once that pull request is merged or closed (resume.sh drops it); a run of the issue still is.
+      # No run ever exists then: mm#10274 / #10241 / #10235 stood at ai:queued "czeka na limit do 3.01"
+      # for days after the quota failure of a review of their merged Refs PR
+      elif ((($f.pr == null or $f.pr.state == "open") or (($o.pipeline // "") | test("^pr-") | not)) and ($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:queued"; "wznowienie")
       # An engine limit (too_long): resumed as a waiting run that starts after the limit (resume.sh), not a job for a person
-      elif ($o.limit_until // 0) > 0 and $o.limit_until > ($f.now - 600) then out("ai:queued"; "czeka na limit do \([$o.limit_until, $f.now] | max | todate)")
+      elif (($f.pr == null or $f.pr.state == "open") or (($o.pipeline // "") | test("^pr-") | not)) and ($o.limit_until // 0) > 0 and $o.limit_until > ($f.now - 600) then out("ai:queued"; "czeka na limit do \([$o.limit_until, $f.now] | max | todate)")
       elif ($f.accepted // "") != "" and ($f.issue.sha // "") != "" and $f.issue.sha != $f.accepted and ($f.issue.is_pr | not)
         then out("ai:triage"; "opis zmieniony")
       elif ($h.label // "") == "ai:triage" or ($h.label // "") == "ai:queued" then out($h.label; "")
