@@ -2,7 +2,7 @@
 # 2026-12-19: a person's `@ai fix` waited 20 min behind an automatic review of an older head and nothing on the pull request said
 # so; the label ai:working suggested work). A run that still waits QUEUE_NOTE_AFTER (90 s) after it was requested gets one comment:
 #   - its task is held by another run: "waiting behind <that run>" (an automatic review is named with its commit),
-#   - nobody holds the task and the run has an ai-factory/not-before in the future (a resume after a usage limit): it waits for a model
+#   - nobody holds the task, the run has an ai-factory/not-before in the future and OpenCode Go, Claude and agy are blocked: it waits for a model
 #     engine, NOT for a slot, with the earliest known reset (2027-01-01: the generic text read as "no free slot" while 0 of 9 were in use),
 #   - nobody holds the task otherwise: "waiting for a free slot or a model engine".
 # Remembered per task in annotation ai-factory/queue-noted of the Lease (the last 10 run names), so one note per run. A run that
@@ -27,15 +27,18 @@ queue_note_pending() {
     | "\($task) \($name) \(.key) \(if $le.holder != "" and $le.holder != $name then $le.holder else "-" end) \($age) \(.not_before // 0)"' 2>/dev/null
 }
 
-# queue_note_engine_time NOT_BEFORE: the earliest known reset of an engine (llm-block Leases of OpenCode Go, Claude, claude-api, agy),
-# never later than NOT_BEFORE: the dispatcher starts a resume early as soon as an engine can take it. No Lease readable: NOT_BEFORE.
+# queue_note_engine_time NOT_BEFORE: prints the earliest known reset of an engine, never later than NOT_BEFORE (the dispatcher
+# starts a resume early as soon as an engine can take it), or 0 unless OpenCode Go, Claude and agy are all blocked (a future
+# not-before alone proves no exhaustion; Leases unreadable: 0). agy counts as in resume_engine_wait: its own block or both pools.
 queue_note_engine_time() {
-  local nb="$1" first=""
-  if [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-block" "$STATE/qn-blocks.json")" = 200 ]; then
-    first="$(jq -r --argjson now "$(date +%s)" '[.items[]? | select((.metadata.labels["ai-factory/llm-block"] // "") | test("^(opencode|claude|claude-api|agy)$"))
-      | (.metadata.annotations["ai-factory/until"] // "") | fromdateiso8601? // 0 | select(. > $now)] | min // empty' "$STATE/qn-blocks.json" 2>/dev/null)"
-  fi
-  if [ -n "$first" ] && [ "$first" -lt "$nb" ]; then echo "$first"; else echo "$nb"; fi
+  local first=""
+  [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-block" "$STATE/qn-blocks.json")" = 200 ] || { echo 0; return; }
+  first="$(jq -r --argjson now "$(date +%s)" --argjson nb "$1" '[.items[]? | {e: (.metadata.labels["ai-factory/llm-block"] // ""),
+        u: ((.metadata.annotations["ai-factory/until"] // "") | fromdateiso8601? // 0)} | select(.u > $now)] | (map({key: .e, value: .u}) | from_entries) as $b
+    | ([$b.agy, (if $b["agy-gemini"] and $b["agy-claude"] then ([$b["agy-gemini"], $b["agy-claude"]] | min) else null end)] | map(select(. != null)) | max) as $agy
+    | if $b.opencode and $b.claude and $agy then ([$nb, $b.opencode, $b.claude, $b["claude-api"], $agy] | map(select(. != null)) | min) else 0 end' \
+    "$STATE/qn-blocks.json" 2>/dev/null)"
+  echo "${first:-0}"
 }
 
 # queue_note_body RUN HOLDER [ENGINE_TIME]: the comment (ENGINE_TIME: epoch, set only for a run that waits for an engine reset)
