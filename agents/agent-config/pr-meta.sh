@@ -37,13 +37,16 @@ pr_meta() {
 # a closed unmerged one is an abandoned attempt and does not count).
 # 0 when the read fails (the gate then changes nothing: the old behaviour)
 issue_partial_prs() {
-  gh api "repos/$1/issues/$2/timeline?per_page=100" --paginate --jq '.[] | select(.event == "cross-referenced") | select(.source.issue.pull_request != null) | select(.source.issue.state == "open" or .source.issue.pull_request.merged_at != null) | select((.source.issue.body // "") | contains("<!-- factory:partial -->")) | .source.issue.number' 2>/dev/null | sort -u | wc -l | tr -d ' ' || echo 0
+  local out
+  out="$(gh api "repos/$1/issues/$2/timeline?per_page=100" --paginate --jq '.[] | select(.event == "cross-referenced") | select(.source.issue.pull_request != null) | select(.source.issue.state == "open" or .source.issue.pull_request.merged_at != null) | select((.source.issue.body // "") | contains("<!-- factory:partial -->")) | .source.issue.number' 2>/dev/null)" || { echo 0; return 0; }
+  printf '%s\n' "$out" | sed '/^$/d' | sort -u | wc -l | tr -d ' '
 }
-# criteria_met_count [SELF_REVIEW]: number of `- [x]` acceptance criteria in the self-review; 0 also when criteria_gap is not empty
+# criteria_met_count [SELF_REVIEW]: number of `- [x]` acceptance criteria in the self-review; 0 also when any criterion is unchecked (even one the plan
+# marks "Not testable": this stricter gate wants every listed criterion confirmed; an unconfirmed one leaves the issue to a person)
 criteria_met_count() {
   local sr="${1:-/workspace/out/self-review.md}"
   [ -s "$sr" ] || { echo 0; return 0; }
-  [ -z "$(criteria_gap "$sr")" ] || { echo 0; return 0; }
+  [ -z "$(criteria_gap_raw "$sr")" ] || { echo 0; return 0; }
   awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
        f && /^[[:space:]]*[-*][[:space:]]+\[[xX]\]/ {n++; next} f && /^[[:space:]]*$/ {next} f {f=0} END{print n+0}' "$sr"
 }

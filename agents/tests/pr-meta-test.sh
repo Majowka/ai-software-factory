@@ -162,6 +162,12 @@ gh() { :; }
 printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
 pr_meta "feat: fb" 2>/dev/null >/dev/null
 [ "$PR_KEYWORD" = "Resolves" ] || fail "no earlier partial PR: keyword must stay Resolves (got $PR_KEYWORD)"
+# an unchecked criterion counts even when the plan marks it "Not testable" (the stricter gate wants every listed criterion confirmed)
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. code\n- [ ] 2. hardware\n' > "$out_dir/self-review.md"
+printf '### Acceptance criteria\n1. code \xe2\x80\x94 Test: t\n2. hardware \xe2\x80\x94 Not testable: real hardware\n' > "$plan_fixture"
+[ "$(criteria_met_count)" = "0" ] || fail "criteria_met_count: an unchecked Not testable criterion must give 0"
+gh() { return 1; }
+[ "$(issue_partial_prs o/r 7)" = "0" ] || fail "issue_partial_prs: a failing API read must print exactly one 0"
 unset -f gh; unset ISSUE_NUMBER REPO_FULL_NAME
 
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
