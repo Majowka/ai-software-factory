@@ -1062,14 +1062,28 @@ spec:
           # tools of all but the first implement line (the run-level `tools` and `tokens` stay: LSP use, refusals and cost remain measurable); 3 drop approach
           # (gates stay: they are small, and without them a long run has no gate results in the run log); 4 drop fallback and the bigger closed-set fields (plan_comment_id, plan_gate, skills, diff_gate; plan_esc and no_push are a few bytes and stay: the indicators of the cheap plan and of the push read them, 2026-12-30: 8 of 13 cheap plans lost plan_esc here); 5 (last resort) agent lines from the end, `truncated`.
           size() { local n; n="$(printf '%s' "$summary" | jq -Rs 'tojson | gsub("[<>&]"; "\\u0000") | utf8bytelength' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) printf '%s' "$summary" | wc -c ;; *) echo "$n" ;; esac; }
-          shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
+          # Every step that changes the summary logs one line (prefix `record-run: summary shrink`, read from Loki): the escaped size before and
+          # after, the top-level fields it dropped, the number of agent lines before and after; a failed step keeps the summary as it is.
+          shrink() { local n b sb sa d; b="$summary"; sb="$(size)"
+            if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi
+            if [ "$summary" != "$b" ]; then
+              sa="$(size)"
+              d="$(jq -nr --argjson a "$b" --argjson c "$summary" '[($a | keys[]) as $k | select($c | has($k) | not) | $k] | join(",")' 2>/dev/null || true)"
+              echo "record-run: summary shrink stage=${stage:-?} size=${sb}->${sa} dropped=[${d}] agents=$(jq -n --argjson a "$b" '$a.agents | length' 2>/dev/null || echo ?)->$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo ?) plan_esc=$(printf '%s' "$summary" | jq -r 'has("plan_esc")' 2>/dev/null || echo ?)"
+            fi; }
+          echo "record-run: summary shrink start size=$(size) limit=2100 plan_esc_in=$(printf '%s' "$summary" | jq -r 'has("plan_esc")' 2>/dev/null || echo ?) no_push_in=$(printf '%s' "$summary" | jq -r 'has("no_push")' 2>/dev/null || echo ?)"
+          stage=1
           if [ "$(size)" -gt 2100 ]; then
             shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
               | (if .tools then .tools |= {n, lsp_ok, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} + (if (.denied_lsp // 0) > 0 then {denied_lsp} else {} end) else . end))'
           fi
+          stage=2
           if [ "$(size)" -gt 2100 ]; then shrink '([.agents[].task] | index("implement")) as $ix | .agents |= [. as $a | range(0; length) as $j | $a[$j] | (if .tok then .tok |= {t} else . end) | del(.transient, .retry_after_s) | if $j != $ix then del(.tools) else . end]'; fi
+          stage=3
           if [ "$(size)" -gt 2100 ]; then shrink 'del(.approach)'; fi
+          stage=4
           if [ "$(size)" -gt 2100 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
+          stage=5
           while [ "$(size)" -gt 2100 ]; do
             if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
               summary='{"agents":[],"truncated":true}'
@@ -1080,6 +1094,7 @@ spec:
             if [ "$summary" = "$before" ]; then summary='{"agents":[],"truncated":true}'; break; fi
             if [ "$summary" = '{"agents":[],"truncated":true}' ]; then break; fi
           done
+          echo "record-run: summary shrink end size=$(size) plan_esc=$(printf '%s' "$summary" | jq -r 'has("plan_esc")' 2>/dev/null || echo ?) truncated=$(printf '%s' "$summary" | jq -r 'has("truncated")' 2>/dev/null || echo ?)"
           printf '%s' "$summary" > "$(results.summary.path)"
           echo "run log summary: $summary"
         volumeMounts:
