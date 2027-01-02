@@ -287,6 +287,7 @@ spec:
                   ci_red: ((.metadata.annotations["ai-factory/ci-state"] // "") == "red"),
                   quota_resume: ((.metadata.labels["ai-factory/failure-class"] // "") == "quota"),
                   quota_n: ((.metadata.labels["ai-factory/resume-quota"] // "0") | tonumber? // 0),
+                  quota_inst: ((.metadata.labels["ai-factory/resume-instant"] // "0") | tonumber? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
@@ -697,7 +698,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --argjson freeround "$free_round" --argjson apionly "$api_only" --argjson apirev "$api_rev" --argjson apicifix "$api_cifix" --argjson apiwork "$api_work" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
+                --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --argjson rgap "${RESUME_REVIEW_RETRY_GAP:-21600}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
                 # canary repository. The age of any other run changes nothing (order_plan: class first, `fair` against starvation)
                 def aged: .review != null and .low and (($now - (.created | fromdateiso8601)) >= $aged);
@@ -717,7 +718,11 @@ spec:
                 # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it; a resume after a usage limit, failure-class quota,
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain, and never early while only OpenCode free is usable, except an automatic ci-fix run (pr-ci-fix-*, no plan step, free takes it, the key is unique so it never folds; without that, 2026-12-23, every engine used up, the resumes of fix runs waited 2 days for the agy reset while free was open; the others: a limit resume already ran through free, 2026-12-20: 101 s on a plan free cannot take) (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
-                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))))
+                # A review resume that follows a resume which already ended on a limit (quota_n 2 or more, or an instant one) is started early
+                # at most every RESUME_REVIEW_RETRY_GAP (21600 s): $engok does not know whether THIS review can use the usable engine (its
+                # step has its own engine order and skips claude-api over its pace), asf#969 2027-01-01: resume2..7 in 80 min, all rc75
+                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))
+                      and (.pipe != "pr-review-agent" or ((.quota_n // 0) < 2 and (.quota_inst // 0) == 0) or ($now - (.created | fromdateiso8601)) >= $rgap)))))
                     | select($apionly == 0 or (.review != null and $apirev == 1) or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")) and $apicifix == 1)
                       or ($apiwork == 1 and (.pipe == "pr-comment-agent" or .pipe == "issue-agent" or .pipe == "issue-comment-agent")))
                     | select($freeround == 0 or .pipe != "pr-comment-agent" or (.name | startswith("pr-ci-fix-")))

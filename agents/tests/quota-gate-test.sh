@@ -43,21 +43,29 @@ echo '{"error":"x"}' > "$w/usage.json"; check_opencode_usage > /dev/null 2>&1; [
 d="$repo_root/tekton/deployment-run-dispatcher.yaml"
 grep -q 'select((.not_before // 0) <= now or ($engok == 1' "$d" || fail "dispatcher: a waiting resume must not wait for not-before while an engine is usable"
 grep -q 'llm_known=1' "$d" && grep -q -- '--argjson engok "$(\[ "${llm_known:-0}" = 1 \] && \[ "${llm_cap:-}" != 0 \] && echo 1 || echo 0)"' "$d" || fail "dispatcher: engok is 1 only when the leases were read and llm_cap is not 0"
-grep -q 'select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap \* (\[.quota_n, 1\] | max))))))' "$d" || fail "dispatcher: a resume after a usage limit waits RESUME_QUOTA_MIN_GAP before an early start"
+grep -q 'select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap \* (\[.quota_n, 1\] | max))$' "$d" || fail "dispatcher: a resume after a usage limit waits RESUME_QUOTA_MIN_GAP before an early start"
+grep -qF 'and (.pipe != "pr-review-agent" or ((.quota_n // 0) < 2 and (.quota_inst // 0) == 0) or ($now - (.created | fromdateiso8601)) >= $rgap)))))' "$d" || fail "dispatcher: a review resume that already failed on a limit is started early only every RESUME_REVIEW_RETRY_GAP"
+grep -q 'quota_inst: ((.metadata.labels\["ai-factory/resume-instant"\]' "$d" && grep -q -- '--argjson rgap' "$d" || fail "dispatcher: quota_inst / rgap missing"
 grep -q 'quota_resume: ((.metadata.labels\["ai-factory/failure-class"\] // "") == "quota")' "$d" && grep -q -- '--argjson qgap' "$d" || fail "dispatcher: quota_resume / qgap missing"
-qsel='[.[] | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max)))))) | .name]'
+qsel='[.[] | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))
+                      and (.pipe != "pr-review-agent" or ((.quota_n // 0) < 2 and (.quota_inst // 0) == 0) or ($now - (.created | fromdateiso8601)) >= $rgap))))) | .name]'
 qin='[{"name":"quota-new","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T11:00:00Z"},{"name":"quota-old","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T10:50:00Z"},{"name":"other-new","not_before":99999999999,"quota_resume":false,"created":"2026-12-17T11:00:00Z"},{"name":"quota-n3-young","not_before":99999999999,"quota_resume":true,"quota_n":3,"created":"2026-12-17T10:55:00Z"},{"name":"quota-n3-old","not_before":99999999999,"quota_resume":true,"quota_n":3,"created":"2026-12-17T10:45:00Z"}]'
-got="$(jq -c --argjson engok 1 --argjson freeonly 0 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$qin")"
+got="$(jq -c --argjson engok 1 --argjson freeonly 0 --argjson now 1797505300 --argjson qgap 300 --argjson rgap 21600 "$qsel" <<<"$qin")"
 [ "$got" = '["quota-old","other-new","quota-n3-old"]' ] || fail "quota resume gap: $got"
 # Only OpenCode free usable (freeonly 1): a limit resume does not start before its not-before; other waiting runs still may
-got="$(jq -c --argjson engok 1 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$qin")"
+got="$(jq -c --argjson engok 1 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 --argjson rgap 21600 "$qsel" <<<"$qin")"
 [ "$got" = '["other-new"]' ] || fail "quota resume with only free usable: $got"
 # ... except an automatic ci-fix run (pr-ci-fix-*; a plain comment and `@ai fix` plan first, which free cannot do): free takes it, so after the gap it starts before its not-before (2026-12-23: 5 fix resumes waited 2 days for the agy reset)
 fin='[{"name":"pr-ci-fix-old","pipe":"pr-comment-agent","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T10:50:00Z"},{"name":"pr-ci-fix-young","pipe":"pr-comment-agent","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T11:00:00Z"},{"name":"pr-comment-agent-plain","pipe":"pr-comment-agent","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T10:50:00Z"},{"name":"issue-old","pipe":"issue-comment-agent","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T10:50:00Z"},{"name":"review-old","pipe":"pr-review-agent","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T10:50:00Z"}]'
-got="$(jq -c --argjson engok 1 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$fin")"
+got="$(jq -c --argjson engok 1 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 --argjson rgap 21600 "$qsel" <<<"$fin")"
 [ "$got" = '["pr-ci-fix-old"]' ] || fail "pr-comment quota resume with only free usable: $got"
-got="$(jq -c --argjson engok 0 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$fin")"
+got="$(jq -c --argjson engok 0 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 --argjson rgap 21600 "$qsel" <<<"$fin")"
 [ "$got" = '[]' ] || fail "no engine usable (engok 0): a resume waits for its not-before: $got"
+# A review resume whose earlier resume already ended on a limit (asf#969: 7 resumes in 80 min) waits 6 h between early starts; the first one and other pipelines do not
+rin='[{"name":"r-first","pipe":"pr-review-agent","quota_n":1},{"name":"r-second","pipe":"pr-review-agent","quota_n":2},{"name":"r-instant","pipe":"pr-review-agent","quota_n":1,"quota_inst":1},{"name":"r-old","pipe":"pr-review-agent","quota_n":2,"created":"2026-12-17T04:00:00Z"},{"name":"r-due","pipe":"pr-review-agent","quota_n":5,"not_before":1},{"name":"fix","pipe":"pr-comment-agent","quota_n":2}]'
+rin="$(jq -c 'map({not_before:99999999999,quota_resume:true,created:"2026-12-17T10:00:00Z"} + .)' <<<"$rin")"
+got="$(jq -c --argjson engok 1 --argjson freeonly 0 --argjson now 1797505300 --argjson qgap 300 --argjson rgap 21600 "$qsel" <<<"$rin")"
+[ "$got" = '["r-first","r-old","r-due","fix"]' ] || fail "review resume retry gap: $got"
 sel='[.[] | select((.not_before // 0) <= now or $engok == 1) | .name]'
 for e in 0 1; do
   got="$(jq -c --argjson engok "$e" "$sel" <<<'[{"name":"future","not_before":99999999999},{"name":"past","not_before":1}]')"
