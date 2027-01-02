@@ -89,6 +89,12 @@ case "$(PR_KEYWORD=Refs; pr_body 5 2>/dev/null)" in *"<!-- factory:partial -->"*
 case "$(PR_KEYWORD=Resolves; pr_body 5 2>/dev/null)" in *"factory:partial"*) fail "full change must not carry factory:partial" ;; esac
 PR_KEYWORD=Refs; PR_CRITERIA_GAP="2 3"; case "$(pr_body 5 2>/dev/null)" in *"criteria 2 3 are not met according to the self-review"*) ;; *) fail "gap note missing" ;; esac
 PR_CRITERIA_GAP=""
+# description gaps from the self-review are printed in the description, and are not a gap of the criteria
+printf 'VERDICT: ok\n\nDescription gaps:\n- parent Refs #9944: the description must say Refs #9944\n' > "$out_dir/self-review.md"
+PR_KEYWORD=Resolves; case "$(pr_body 5 2>/dev/null)" in *"Not covered in this description"*"parent Refs #9944"*) ;; *) fail "description gaps of the self-review missing in the body" ;; esac
+[ -z "$(criteria_gap)" ] || fail "description gaps must not count as unmet criteria"
+printf 'VERDICT: ok\n' > "$out_dir/self-review.md"
+case "$(pr_body 5 2>/dev/null)" in *"Not covered in this description"*) fail "no gaps, no section" ;; esac
 
 # criteria_gap / acceptance gate: the unchecked lines of the self-review's `Acceptance criteria:` list decide (verify, point 5)
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. one: test x\n- [ ] 2. two: not done\n- [x] 3. three: ok\n- [ ] 4. four: missing\n\nNotes:\n- [ ] 9. a note, not a criterion\n' > "$out_dir/self-review.md"
@@ -110,7 +116,16 @@ printf 'VERDICT: ok\n\n### Acceptance criteria:\n- [ ] 1. a\n' > "$out_dir/self-
 [ "$(criteria_gap)" = "1" ] || fail "criteria_gap: ### heading must work (got '$(criteria_gap)')"
 printf 'VERDICT: ok\n\n**Acceptance Criteria**:\n- [ ] 3. c\n' > "$out_dir/self-review.md"
 [ "$(criteria_gap)" = "3" ] || fail "criteria_gap: mixed-case heading with the colon outside the bold must work (got '$(criteria_gap)')"
+# a point marked "not checkable in this run" under `Requested points:` keeps the keyword at Refs (a gap), the criteria list is unchanged
+printf 'VERDICT: ok\n\nRequested points:\n- [x] a: f.py:3\n- [ ] radio check: not checkable in this run: hardware\n' > "$out_dir/self-review.md"
+[ -n "$(criteria_gap)" ] || fail "criteria_gap: an unchecked requested point must be a gap"
+printf 'VERDICT: ok\n\nRequested points:\n- [x] a: f.py:3\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: met requested points give no gap"
 plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
+# a requested point that starts with a digit is not a criterion number: a plan's "Not testable" criterion 3 cannot hide it
+printf '### Acceptance criteria\n3. x \xe2\x80\x94 Not testable: y\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nRequested points:\n- [ ] 3 retries: missing\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "?" ] || fail "criteria_gap: an unchecked requested point starting with a digit must stay a gap (got '$(criteria_gap)')"
 # a criterion that the plan marks "Not testable" is no gap (it cannot be checked by the factory); the others still are
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [ ] 2. b\n- [ ] 4. d\n' > "$out_dir/self-review.md"
 printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x80\x94 Test: t\n2. b \xe2\x80\x94 Test: t\n4. d \xe2\x80\x94 Not testable: measured after merge\n' > "$plan_fixture"

@@ -20,6 +20,7 @@ chmod +x "$w/bin/curl"; export PATH="$w/bin:$PATH"
 awk '/^llm_pace_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/fn.sh"
 awk '/^llm_pace_zero\(\) \{/ { print }' "$cm/llm-slot.sh" >> "$w/fn.sh"
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/fn.sh"
+awk '/^_llm_curl\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/fn.sh"
 cp "$cm/engine_pace.py" "$w/cfg/engine_pace.py"
 today="$(date -u +%F)"
 lease() { # <limit> <spent> <today's spend>
@@ -113,6 +114,7 @@ rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5USD; lease 100 20 6.5; check "review ex
 rex "$(date -u -d '+1 day' +%FT%TZ)" 10.5; lease 100 20 1; check "review extra does not touch a pace above 0" '[ "$(score claude-api)" = 1.0000 ]'
 pcfg
 check "review extra: run_claude takes Sonnet for an independent review at the lifted pace (score 0.05), not for the self-review" 'grep -qF "!= SELF ] && [ \"\$(llm_pace_score claude-api 2>/dev/null || true)\" = 0.05 ]; then model=sonnet" "$cm/agent-run.sh"'
+check "work lane: the refusal in run_claude reads only the task allowlist (claude_api_task_listed), never the lane a second time" 'grep -qF "[ -z \"\${AGENT_ENGINE_FIXED:-}\" ] && ! claude_api_task_listed; then" "$cm/agent-run.sh"'
 # llm_work_day_usd (work lane): the real function against the curl stub (the router test stubs it; 31.12 review: it once called a missing helper)
 awk '/^llm_work_day_usd\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/wfn.sh"
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/wfn.sh"

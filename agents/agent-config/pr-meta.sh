@@ -74,9 +74,10 @@ criteria_gap() {
 }
 criteria_gap_raw() {
   local sr="$1"
+  # an unchecked line under `Requested points:` is free text, never a criterion number ("3 retries"): reported as ?
   # heading forms (any case): "Acceptance criteria:", "### Acceptance Criteria:", "**Acceptance criteria**:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
-  awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
-       f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
+  awk 'tolower($0) ~ /^[[:space:]#*]*(acceptance criteria|requested points)[[:space:]*]*:?[[:space:]*]*$/{f=1; rp=(tolower($0) ~ /requested points/); next}
+       f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (!rp && match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
        f && /^[[:space:]]*$/ {next}
        f {f=0}' "$sr"
 }

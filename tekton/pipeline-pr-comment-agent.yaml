@@ -367,8 +367,12 @@ spec:
                   echo "Failed commit ${HEAD_SHA} is no longer the head of the PR (${PR_HEAD}); its own checks decide"
                   echo stale-head > /workspace/skip; exit 0
                 fi
-                ATTEMPTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" \
-                  --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->")) and ((.body | contains("<!-- factory:ci-base-wait ")) | not)) | .id' | wc -l)"
+                # A run that only re-ran the jobs, waited for the CI or refreshed the branch (no code changed) and a run that waited for a red base are not attempts,
+                # at most MAX_CI_RERUNS_PER_COMMIT (3) per commit and MAX_CI_RERUNS_PER_PR (6) per pull request (empty-fix.sh ci_fix_attempts)
+                source /config/empty-fix.sh
+                # an unreadable comment history fails the step (as the old count did), it does not mean "no attempts yet"
+                ATTEMPT_COMMENTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" | jq -cs 'add // []')" || { echo "cannot read the comments of #${PR_NUMBER} to count the attempts" >&2; exit 1; }
+                ATTEMPTS="$(ci_fix_attempts "$ATTEMPT_COMMENTS")" || { echo "cannot count the CI fix attempts of #${PR_NUMBER}" >&2; exit 1; }
                 echo "Automatic CI fix attempts so far: ${ATTEMPTS} of ${MAX_CI_FIX_ATTEMPTS}"
                 if [ "$ATTEMPTS" -ge "$MAX_CI_FIX_ATTEMPTS" ]; then
                   if ! gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[].body' | grep -q '<!-- factory:ci-fix-gave-up -->'; then
@@ -1178,12 +1182,14 @@ spec:
                 if [ "${NO_PUSH:-0}" = 1 ]; then
                   :
                 elif { PUSH_OUT="$(git push origin "HEAD:refs/heads/${BRANCH}" 2>&1)"; _prc=$?; printf '%s\n' "$PUSH_OUT"; [ "$_prc" = 0 ]; } || {
+                  # PUSH_ERR = the output of the last push that was rejected (what "Not pushed" quotes); a fetch or a merge in between must not replace it
+                  PUSH_ERR="$PUSH_OUT"
                   # Rejected: someone pushed to the branch during the run (mm#8050: a Renovate rebase). Merge the new head of the
                   # branch into the commit of this run (a normal merge, history is never rewritten) and push again, up to 3 times.
                   # A conflict is not resolved here: the merge is aborted and the reply says so.
                   PUSH_OK=1; MOVED_NOTE=""
                   for _try in 1 2 3; do
-                    if ! PUSH_OUT="$(git fetch --no-tags origin "refs/heads/${BRANCH}" 2>&1)"; then printf '%s\n' "$PUSH_OUT"; PUSH_OK=0; NP_WHY=fetch_failed; MOVED_NOTE="the new head of the branch could not be fetched"; break; fi
+                    if ! FETCH_OUT="$(git fetch --no-tags origin "refs/heads/${BRANCH}" 2>&1)"; then printf '%s\n' "$FETCH_OUT"; PUSH_ERR="$FETCH_OUT"; PUSH_OK=0; NP_WHY=fetch_failed; MOVED_NOTE="the new head of the branch could not be fetched"; break; fi
                     if git merge-base --is-ancestor FETCH_HEAD HEAD; then :; else
                       if ! git merge --no-edit -m "chore: merge ${BRANCH} (new commits during the run) into the fix" FETCH_HEAD >/dev/null 2>&1; then
                         git merge --abort >/dev/null 2>&1 || git reset --hard HEAD >/dev/null 2>&1 || true
@@ -1191,14 +1197,14 @@ spec:
                       fi
                     fi
                     if PUSH_OUT="$(git push origin "HEAD:refs/heads/${BRANCH}" 2>&1)"; then PUSH_OK=1; MOVED_NOTE="the branch moved during the run; its new commits were merged into the fix before the push (attempt ${_try}); verify ran before that merge and was not repeated on the merged result"; break; fi
-                    PUSH_OK=0
+                    PUSH_OK=0; PUSH_ERR="$PUSH_OUT"
                     if grep -qiE 'non-fast-forward|fetch first|stale info|rejected' <<<"$PUSH_OUT" && ! grep -qiE 'protected branch|hook declined|permission|denied|403|authentication' <<<"$PUSH_OUT"; then
                       NP_WHY=moved; MOVED_NOTE="the branch kept moving (3 pushes rejected)"
                     else
                       NP_WHY=push_failed; MOVED_NOTE="the push failed for another reason (the last lines of the git error are below)"; break
                     fi
                   done
-                  [ "$PUSH_OK" = 1 ] || NP_ERR="$(source /config/git-error-tail.sh && git_error_tail "$PUSH_OUT" 6)"
+                  [ "$PUSH_OK" = 1 ] || NP_ERR="$(source /config/git-error-tail.sh && git_error_tail "$PUSH_ERR" 6)"
                   [ "$PUSH_OK" = 1 ]
                 }; then
                   [ -n "${MOVED_NOTE:-}" ] && { printf ':information_source: %s.\n\n' "${MOVED_NOTE^}"; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.mv.md && mv /workspace/out/summary.mv.md /workspace/out/summary.md
@@ -1214,7 +1220,7 @@ spec:
                   { printf ':warning: **Not pushed.** The push to branch `%s` did not go through (the agent started from `%s`): %s. The agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')" "${MOVED_NOTE:-the push was rejected}"
                     # The last lines of the git error, tokens and URLs with credentials removed (git_error_tail); the first push has no merge loop
-                    [ -n "${NP_ERR:-}" ] || NP_ERR="$(source /config/git-error-tail.sh && git_error_tail "${PUSH_OUT:-}" 6)"
+                    [ -n "${NP_ERR:-}" ] || NP_ERR="$(source /config/git-error-tail.sh && git_error_tail "${PUSH_ERR:-${PUSH_OUT:-}}" 6)"
                     [ -z "${NP_ERR:-}" ] || printf '\nLast lines of the git error:\n\n```\n%s\n```\n\n' "$NP_ERR"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
                   mv /workspace/out/summary.np.md /workspace/out/summary.md

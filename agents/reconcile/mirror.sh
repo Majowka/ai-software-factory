@@ -876,6 +876,18 @@ mirror_order() {
 MIRROR_FACTORY_REASON='^(błąd|recenzja: wymagane zmiany)'
 mirror_whose() { if [[ "$1" =~ $MIRROR_FACTORY_REASON ]]; then echo fabryka; else echo człowiek; fi; }
 
+digest_review_open() {
+  [ -n "${FACTORY_REPOS:-}" ] || return 0
+  local q r code mark='**The last self-review still asks for changes.**'
+  q="\"The last self-review still asks for changes\" in:body is:pr created:>=$(date -u -d '24 hours ago' +%FT%TZ)"
+  for r in $FACTORY_REPOS; do q="$q repo:$r"; done
+  code="$(gapi_get "search/issues?per_page=100&q=$(jq -rn --arg q "$q" '$q | @uri')" "" "$STATE/digest-ropen.json" "$STATE/digest-ropen.headers")"
+  [ "$code" = 200 ] || { echo "mirror: the self-review section of the digest failed (HTTP ${code})" >&2; return 0; }
+  # the search ignores punctuation: a description that only quotes the words is not counted
+  jq -r --arg m "$mark" '[.items[]? | select((.body // "") | contains($m)) | "- \(.repository_url | split("/") | .[-2:] | join("/"))#\(.number)"]
+    | select(length > 0) | "### Uwagi self-review (ostatnie 24 h)\n\nPR-y opublikowane z otwartymi uwagami: \(length).\n\n" + join("\n")' "$STATE/digest-ropen.json" 2>/dev/null
+}
+
 mirror_digest() {
   local seed="${NEEDS_HUMAN_DIGEST_ISSUE:-}" today list code body prev repo pn new prevkeys left carried
   [ -n "$seed" ] || return 0
@@ -913,6 +925,12 @@ mirror_digest() {
   fi
   if [ -n "$nochg" ]; then scores="${scores:+$scores
 }$nochg"; fi
+  # Pull requests of the last 24 h whose description still says the last self-review asks for changes (the note of verify-build),
+  # found with the search of GitHub and the reconcile token; left out without FACTORY_REPOS, without any, or when the search fails
+  local ropen
+  ropen="$(digest_review_open)"
+  if [ -n "$ropen" ]; then scores="${scores:+$scores
+}$ropen"; fi
   if [ -n "$list" ] || [ -n "$scores" ]; then
     budget_take 3 || return 0
     # What the previous digest listed (its description): the tasks still open are marked, the ones gone are counted
