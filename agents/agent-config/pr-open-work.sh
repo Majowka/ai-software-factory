@@ -19,6 +19,8 @@ review="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq
   | group_by(.user.login) | map(max_by(.submitted_at // ""))
   | map(select(.state == "CHANGES_REQUESTED" and ((.body // "") != "") and (($since == "") or ((.submitted_at // "") > $since)))) | sort_by(.submitted_at) | last // empty' --arg since "${OPEN_WORK_REVIEWS_SINCE:-}")" \
   || { review=""; echo "the reviews could not be read" >> "$out.error"; }
+# OPEN_WORK_THREADS_ONLY=1 (`@ai fix <text>`): only the threads; the review body is not taken, the person's text decides the rest
+[ "${OPEN_WORK_THREADS_ONLY:-}" != 1 ] || review=""
 n="$(jq 'length' <<<"$threads" 2>/dev/null || echo 0)"
 [ "$n" -gt 0 ] 2>/dev/null || n=0
 # Thread ids for pr-thread-replies.sh (the agent answers by id; only these ids may be replied to or resolved)
