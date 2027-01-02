@@ -67,6 +67,13 @@ fi
 # The Bash hook deny-full-suite.sh enforces the test rule for Claude Code (FACTORY_TARGETED_TESTS, set in run_claude); OpenCode only gets the paragraph.
 # The shared agent policy (agent-policy.sh: one table for every task); a missing file is loud, never silent
 base_prompt="$prompt"
+# Label lsp:off on the issue or pull request: this run has no lsp tool in any engine and no LSP rules in the prompt (the
+# control arm of an A/B measurement). Without the label nothing changes.
+lsp_off=""
+# The labels come from the reader that checks the bundle by digest (factory_labels, regression-test.sh), not from a file the agent can write.
+[ -f /config/regression-test.sh ] && source /config/regression-test.sh
+if declare -F factory_labels >/dev/null; then lsp_labels="$(factory_labels 2>/dev/null)" || lsp_labels=""; else lsp_labels="$(cat /workspace/agent-labels 2>/dev/null || true)"; fi
+if grep -qx 'lsp:off' <<<"$lsp_labels"; then lsp_off=1; export FACTORY_LSP_OFF=1; fi
 if [ -f /config/agent-policy.sh ]; then
   source /config/agent-policy.sh
   prompt="${prompt}$(agent_policy_prompt "$task")"
@@ -863,7 +870,7 @@ run_opencode() { # $1: note for the header
     [ -n "${engine_rc_file:-}" ] || engine_rc_file="$(mktemp)"
     : > "$engine_rc_file"
     {
-      env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=false} \
+      env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=false} ${lsp_off:+OPENCODE_EXPERIMENTAL_LSP_TOOL=false} \
         "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
         < "$prompt_file" 2>&1
       echo $? > "$engine_rc_file"
@@ -1054,7 +1061,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # Claude Code expects each --plugin-dir to point directly to a directory containing .claude-plugin/plugin.json.
   # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
   lsp_root="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"
-  if [ -z "$rev" ] && [ -d "$lsp_root" ]; then
+  if [ -z "$rev$lsp_off" ] && [ -d "$lsp_root" ]; then
     if [ -f "$lsp_root/.claude-plugin/plugin.json" ]; then
       lsp_args+=(--plugin-dir "$lsp_root")
     else
@@ -1141,7 +1148,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   stream_args=(--output-format json)
   if [ "$api_mode" != api ] && [ "$(pick CLAUDE_USAGE_STREAM off)" = on ]; then stream_args=(--output-format stream-json --verbose); fi
   "${engine_session[@]}" \
-    env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
+    env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ${lsp_off:-ENABLE_LSP_TOOL=1} FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
     ${lsp_args[@]+"${lsp_args[@]}"} \
     ${iso:+--setting-sources user --strict-mcp-config} ${stream_args[@]+"${stream_args[@]}"} < "$prompt_file" > "$raw" 2> "$err" &
   wait $!; rc=$?

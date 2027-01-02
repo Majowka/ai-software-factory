@@ -69,6 +69,8 @@ if [ "${1:-}" = read ]; then
   exit 0
 fi
 [ "${1:-}" = gate ] || exit 0
+# a run without the lsp tool (label lsp:off, set by agent-run.sh) cannot make the call this gate asks for
+[ -z "${FACTORY_LSP_OFF:-}" ] || exit 0
 [ -e "$dir/lsp" ] && exit 0
 path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
 case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac

@@ -244,12 +244,13 @@ def main():
         except Exception:
             pass
     kind, subj = r
+    lsp_off = bool(os.environ.get("FACTORY_LSP_OFF"))  # label lsp:off: the run has no LSP tool, so the messages do not mention it
     if kind == "print":
         why = ("Printing " + os.path.basename(subj) + " through bash is not allowed here. Nothing in this command ran. Read the file with the Read tool "
-               "(offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")
+               "(offset and limit)" + ("" if lsp_off else " or ask the LSP tool") + ", then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")
     else:
         why = ("Changing " + os.path.basename(subj) + " through the shell is not allowed here: it is a tracked source file and nothing was changed. "
-               "Change existing files with the Edit tool (for Go, Python and TypeScript the factory requires one LSP call before the first edit), "
+               "Change existing files with the Edit tool" + ("" if lsp_off else " (for Go, Python and TypeScript the factory requires one LSP call before the first edit)") + ", "
                "not with sed -i, tee, redirects, cp/mv or a python/node script. New files may be created with a heredoc or the Write tool.")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
 
