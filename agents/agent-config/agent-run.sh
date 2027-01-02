@@ -1090,6 +1090,13 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   fi
   # verify-build sets AGENT_MODEL_MIN_SONNET for the self-review of a change of dependencies or build configuration (Haiku missed a Tailwind major upgrade)
   if [ -n "${AGENT_MODEL_MIN_SONNET:-}" ] && [ "${AGENT_ROUTE_TAG:-}" = SELF ]; then case "$model" in *haiku*) model=sonnet ;; esac; fi
+  # Context ceiling of claude-api in implement/fix (routing.env CLAUDE_API_CTX_COMPACT_<TASK>): Haiku has a 1M window, so a long session never compacts and
+  # grows to 300k tokens, and every call re-reads it (mm#10334 on 2027-01-02: 27M and 33M cache-read tokens for 200 calls = most of 1.4 and 2.0 USD).
+  # CLAUDE_CODE_AUTO_COMPACT_WINDOW makes Claude Code compact (summarise) at that many tokens. Only claude-api; empty or not a number = no ceiling.
+  ctx_compact_env=(); ctx_w="$(pick CLAUDE_API_CTX_COMPACT)"
+  if [ "$api_mode" = api ] && [[ "$ctx_w" =~ ^[0-9]+$ ]] && [ "$ctx_w" -ge 50000 ]; then
+    case "$task" in IMPLEMENT|FIX|CI_FIX) ctx_compact_env=("CLAUDE_CODE_AUTO_COMPACT_WINDOW=$ctx_w") ;; esac
+  fi
   # Reasoning effort of Claude Code (--effort, supported by the pinned 2.1.333), per task and size like the model: FACTORY_CLAUDE_EFFORT_<TASK>[_<SIZE>] (low, medium, high,
   # xhigh, max; empty = the default of Claude Code). FACTORY_CLAUDE_EFFORT_AB_PERCENT (default 100) is the share of runs that get the configured effort, chosen by a hash of
   # the run uid, the rest run on the default: an A/B on the same task kind. effort_arm ("low", ... or "default") goes to the run log line of the task.
@@ -1141,7 +1148,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   stream_args=(--output-format json)
   if [ "$api_mode" != api ] && [ "$(pick CLAUDE_USAGE_STREAM off)" = on ]; then stream_args=(--output-format stream-json --verbose); fi
   "${engine_session[@]}" \
-    env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
+    env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} ${ctx_compact_env[@]+"${ctx_compact_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
     ${lsp_args[@]+"${lsp_args[@]}"} \
     ${iso:+--setting-sources user --strict-mcp-config} ${stream_args[@]+"${stream_args[@]}"} < "$prompt_file" > "$raw" 2> "$err" &
   wait $!; rc=$?
