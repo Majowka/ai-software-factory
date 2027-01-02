@@ -438,7 +438,11 @@ done
 echo low_confidence > "$w/rr/out/plan-spec"; echo no_change > "$w/rr/out/no-push-reason"
 printf '| Gate | Result | Time |\n|---|---|---|\n| guards | :white_check_mark: | 82s |\n| go | :x: | 240s |\n' > "$w/rr/out/ci-gates.md"
 sed "s#/workspace#$w/rr#g; s#\$(results.summary.path)#$w/rr/res/summary#" "$w/rr.sh" > "$w/rr2.sh"
-AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" >/dev/null || fail "record-run summary step"
+AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" > "$w/rr.log" 2>&1 || fail "record-run summary step"
+# the shrink is logged with a fixed prefix (searched in Loki): start, one line per step that changed the summary, end
+grep -q '^record-run: summary shrink start size=[0-9]* limit=2100 plan_esc_in=true no_push_in=true' "$w/rr.log" || fail "shrink log: start line: $(grep 'summary shrink' "$w/rr.log" | head -2)"
+grep -q '^record-run: summary shrink stage=[1-5] size=[0-9]*->[0-9]* dropped=\[' "$w/rr.log" || fail "shrink log: no stage line"
+grep -q '^record-run: summary shrink end size=[0-9]* plan_esc=true truncated=' "$w/rr.log" || fail "shrink log: end line: $(grep 'summary shrink end' "$w/rr.log")"
 esc="$(jq -Rs 'tojson | utf8bytelength' "$w/rr/res/summary")"
 [ "$esc" -le 2100 ] || fail "record-run summary: escaped size $esc > 2100"
 jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0 and .tools.lsp > 0 and (.tools.n > 0)' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
