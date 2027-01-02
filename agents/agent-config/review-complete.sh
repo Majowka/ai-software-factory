@@ -23,3 +23,30 @@ review_read_none() {
       ((.findings // []) | length) == 0
       and ([(.checked // [])[] | strings | select(isfile(.) or isfile(sub("^(\\./|b/)"; "")))] | length) == 0' "$json" >/dev/null 2>&1
 }
+
+# review_diff_missing <review.json> <receipts> [parts.json]: the parts of the diff that the review did not read, "001 003" (empty = all read).
+# <receipts> is the list `NNN:xxxxxx ...` that review-diff-parts.py printed in prepare (a Tekton result held by the pipeline, a soft check: an agent that digs in /proc could
+# read it; normally it sees only the receipt at the end of each part file). `read_parts` of review.json holds the receipt lines the agent copied; a part counts only with its exact receipt.
+# Empty receipts (a run that predates parts) = nothing to check. review.json missing or invalid = every part is missing.
+review_diff_missing() {
+  local json="$1" receipts="$2" got r n missing=""
+  [ -n "$receipts" ] || return 0
+  got="$(jq -r '[.read_parts? | arrays | .[] | strings | scan("[0-9]{3}:[0-9a-f]{6}")] | join(" ")' "$json" 2>/dev/null)" || got=""
+  for r in $receipts; do
+    n="${r%%:*}"
+    case " $got " in *" $r "*) ;; *) missing="${missing:+$missing }$n" ;; esac
+  done
+  printf '%s' "$missing"
+}
+# review_diff_note <missing> <parts.json> <SKIPPED.txt>: the "Not reviewed" section that the pipeline adds to a review that did not read everything
+review_diff_note() {
+  local missing="$1" parts="$2" skipped="${3:-}" n files
+  printf '\n\n### Not reviewed\n\nThis review did **not** read the whole diff, so it is incomplete and gives no approval. Parts of the diff it did not read:\n\n'
+  for n in $missing; do
+    files="$(jq -r --arg n "$n" '[.[] | select(.part == $n) | .files[]] | join(", ")' "$parts" 2>/dev/null || true)"
+    printf -- '- part %s: %s\n' "$n" "${files:-unknown files}"
+  done
+  if [ -n "$skipped" ] && [ -s "$skipped" ]; then
+    printf '\nSkipped on purpose (generated or lock files, no read needed): %s\n' "$(cut -f1 "$skipped" | head -n 20 | paste -sd ', ' -)"
+  fi
+}

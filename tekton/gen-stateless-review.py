@@ -79,10 +79,10 @@ def build():
     # --- prepare ---
     step = copy.deepcopy(tasks["prepare"]["taskSpec"]["steps"][0])
     script = step["script"]
-    for r in ("head-sha", "skip", "engine"):
+    for r in ("head-sha", "skip", "engine", "diff-receipts"):
         script = sub(script, f"$(results.{r}.path)", f"$(step.results.{r}.path)")
     step["script"] = script
-    step["results"] = [{"name": r, "type": "string"} for r in ("head-sha", "skip", "engine")]
+    step["results"] = [{"name": r, "type": "string"} for r in ("head-sha", "skip", "engine", "diff-receipts")]
     step["computeResources"] = {"requests": {"cpu": "50m", "memory": "128Mi"}}
     mounts(step)
     safe_git(step)
@@ -94,6 +94,7 @@ def build():
     step["results"] = [{"name": "engine", "type": "string"}]
     step["onError"] = "continue"
     set_env(step, "REVIEW_SKIP", "$(steps.prepare.results.skip)")
+    set_env(step, "DIFF_RECEIPTS", "$(steps.prepare.results.diff-receipts)")
     set_env(step, "AGENT_ENGINE_FIXED", "$(steps.prepare.results.engine)")
     set_env(step, "FACTORY_CONFIG", "$(steps.load.results.factory-config)")
     step["computeResources"]["requests"]["ephemeral-storage"] = "1Gi"
@@ -115,6 +116,7 @@ def build():
     step["onError"] = "continue"
     set_env(step, "REVIEW_HEAD_SHA", "$(steps.prepare.results.head-sha)")
     set_env(step, "REVIEW_SKIP", "$(steps.prepare.results.skip)")
+    set_env(step, "DIFF_RECEIPTS", "$(steps.prepare.results.diff-receipts)")
     set_env(step, "REVIEW_ENGINE_LABEL", "$(steps.review.results.engine)")
     set_env(step, "FACTORY_CONFIG", "$(steps.load.results.factory-config)")
     step["env"] = [e for e in step["env"] if e["name"] != "FACTORY_WEBHOOK_SECRET"]

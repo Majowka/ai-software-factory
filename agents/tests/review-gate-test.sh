@@ -16,7 +16,7 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 # The scripts, as the ConfigMap mounts them
 export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
-for key in review-cite.sh review-publish.sh review-gate.sh factory-event.sh review.env factory-protected.sh llm-slot.sh; do
+for key in review-complete.sh review-diff-parts.py review-cite.sh review-publish.sh review-gate.sh factory-event.sh review.env factory-protected.sh llm-slot.sh; do
   cp "$repo_root/agents/agent-config/$key" "$AGENT_CONFIG_DIR/$key"
 done
 # The demo repository is opted in to auto-merge (AUTO_MERGE_REPOS); the tests of the opt-in itself take it out again
@@ -876,6 +876,28 @@ check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "p
 # review of a pull request that closed while it ran: publish ends cleanly (exit 0), never as a failure
 check "publish: closed pull request ends the publish step without failure" 'grep -q "Pull request is closed; the review is not published" "$repo_root/tekton/pipeline-pr-review-agent.yaml"'
 check "publish: closed pull request also covers the last-resort comment" 'grep -q "closed ]; then" "$repo_root/agents/agent-config/review-publish.sh" || grep -q "= closed \]" "$repo_root/agents/agent-config/review-publish.sh"'
+
+# --- coverage of the diff (review-diff-parts.py receipts, DIFF_RECEIPTS parameter of publish) ---
+new_fix cov-partial
+printf '### Summary\nx\n\n### Verdict\n**Looks good** fine.\n' > "$w/out/review.md"
+echo '{"verdict": "approve", "read_parts": ["RECEIPT 001:aaaaaa"], "findings": []}' > "$w/out/review.json"
+DIFF_RECEIPTS="001:aaaaaa 002:bbbbbb" publish auto
+check "coverage: a part without its receipt: no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "Coverage: the review did not read part(s) 002" "$FIX/out.log"'
+check "coverage: the review says it is incomplete, with a Not reviewed section, and no Looks good" 'posted_body | grep -q "### Not reviewed" && posted_body | grep -q "Incomplete" && ! posted_body | grep -q "Looks good" && posted_body | grep -q "part 002"'
+check "coverage: the event is never an approval" '[ "$(jq -r .event "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json)" != APPROVE ]'
+new_fix cov-wrong-receipt
+echo '{"verdict": "approve", "read_parts": ["RECEIPT 001:aaaaaa", "RECEIPT 002:ffffff"], "findings": []}' > "$w/out/review.json"
+DIFF_RECEIPTS="001:aaaaaa 002:bbbbbb" publish auto
+check "coverage: a wrong receipt counts as not read" 'grep -q "did not read part(s) 002" "$FIX/out.log"'
+new_fix cov-full
+printf '### Summary\nx\n\n### Verdict\n**Looks good** fine.\n' > "$w/out/review.md"
+echo '{"verdict": "approve", "read_parts": ["RECEIPT 001:aaaaaa", "RECEIPT 002:bbbbbb"], "findings": []}' > "$w/out/review.json"
+DIFF_RECEIPTS="001:aaaaaa 002:bbbbbb" publish auto
+check "coverage: every receipt present: auto-merge as before" 'grep -q -- "--auto --merge" "$FIX/calls.log" && ! grep -q "Coverage:" "$FIX/out.log" && ! posted_body | grep -q "Not reviewed"'
+new_fix cov-none
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish auto
+check "coverage: no receipts (a run without parts): nothing to check" '! grep -q "Coverage:" "$FIX/out.log"'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

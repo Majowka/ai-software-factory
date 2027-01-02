@@ -31,8 +31,8 @@ run_log_entry() {
     # review-result of the publish step, "<verdict> <blockers> <majors>"): closed sets and numbers only
     | (($sum.plan_esc // "") | if IN("kept", "no_plan", "questions", "no_json", "low_confidence", "size_l", "files") then . else null end) as $pesc
     | ([$items[] | select(ptask == "publish" or (ptask == "review" and stepok("publish"))) | .status.results[]? | select(.name == "review-result") | .value | strings
-        | capture("^(?<v>approve|comment|request_changes) (?<b>[0-9]{1,3}) (?<m>[0-9]{1,3})\\s*$")?
-        | {v, b: (.b | tonumber), m: (.m | tonumber)}] | first) as $rv
+        | capture("^(?<v>approve|comment|request_changes) (?<b>[0-9]{1,3}) (?<m>[0-9]{1,3})(?: (?<r>[0-9]{1,3})/(?<t>[0-9]{1,3}))?\\s*$")?
+        | {v, b: (.b | tonumber), m: (.m | tonumber)} + (if .r != null then {read: (.r | tonumber), parts: (.t | tonumber)} else {} end)] | first) as $rv
     | ([$items[] | select(ptask == "publish" or (ptask == "review" and stepok("publish"))) | .status.results[]? | select(.name == "observe")
         | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
     | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number

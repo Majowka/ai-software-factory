@@ -102,6 +102,8 @@ spec:
             description: '"true" when there is nothing to review (closed, draft in mode auto, fork), else "false"'
           - name: engine
             description: Engine that reviews (opencode, claude or agy), fixed here; agent-run.sh does not choose it for a review
+          - name: diff-receipts
+            description: 'Receipts of the parts of the diff (`001:a1b2c3 002:...`, review-diff-parts.py); the review must copy each receipt it read into review.json, publish checks them. Empty = not split'
         workspaces:
           - name: work
             mountPath: /workspace
@@ -180,6 +182,7 @@ spec:
               # Results first: a path that ends early leaves "nothing to review", never an empty or stale value
               R_HEAD="$(results.head-sha.path)"; R_SKIP="$(results.skip.path)"; R_ENGINE="$(results.engine.path)"
               printf '%s' none > "$R_HEAD"; printf '%s' true > "$R_SKIP"; printf '%s' '' > "$R_ENGINE"
+              R_DIFFR="$(results.diff-receipts.path)"; printf '%s' '' > "$R_DIFFR"
               rm -f /workspace/skip
 
               # The engine is decided here, from the parameter of the run (mode auto: the other engine than the one that
@@ -330,6 +333,16 @@ spec:
               net_retry git -C /workspace/repo diff --no-color --output=/workspace/pr.diff "origin/${BASE}...${HEAD}"
               net_retry git -C /workspace/repo diff --stat=200 --output=/workspace/pr-files.txt "origin/${BASE}...${HEAD}"
               echo "Diff: $(wc -l < /workspace/pr.diff) lines"
+              # The diff in parts of at most 500 lines, each ending with a random receipt: the review must read every part and copy the
+              # receipts (review-diff-parts.py). The receipts go only to the pipeline (a result), never into a file of the workspace.
+              rm -rf /workspace/diff-parts /workspace/diff-index.md
+              if DIFF_RECEIPTS="$(python3 -I /config/review-diff-parts.py /workspace/pr.diff /workspace/diff-parts)"; then
+                mv /workspace/diff-parts/index.md /workspace/diff-index.md
+                printf '%s' "$DIFF_RECEIPTS" > "$R_DIFFR"
+                echo "Diff parts: $(wc -w <<<"$DIFF_RECEIPTS") ($(wc -l < /workspace/diff-parts/SKIPPED.txt) generated file(s) skipped)"
+              else
+                echo "The diff could not be split into parts: the review is not checked for coverage" >&2
+              fi
               echo "Clone: $(du -sm /workspace/repo/.git | cut -f1) MB in .git"
 
               # Approval carried over (no model): when the last approval of the factory was for the same change (patch-id of
@@ -460,6 +473,8 @@ spec:
           value: $(tasks.prepare.results.skip)
         - name: engine
           value: $(tasks.prepare.results.engine)
+        - name: diff-receipts
+          value: $(tasks.prepare.results.diff-receipts)
         - name: factory-config
           value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
@@ -476,6 +491,9 @@ spec:
             type: string
           - name: engine
             type: string
+          - name: diff-receipts
+            type: string
+            default: ""
           - name: repo-full-name
             type: string
           - name: pr-number
@@ -549,6 +567,8 @@ spec:
                 value: /workspace/home
               - name: REVIEW_SKIP
                 value: $(params.skip)
+              - name: DIFF_RECEIPTS
+                value: $(params.diff-receipts)
               - name: REVIEW_MODE
                 value: $(params.mode)
               # Fixed engine without a fallback (agent-run.sh): a review that cannot run on it is not posted
@@ -622,12 +642,16 @@ spec:
               [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
               printf '%s' "${AGENT_ENGINE_FIXED:-}" > "$(results.engine.path)"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
+              # The receipts stay in a shell variable of this script (not exported to the engine). Soft check, not a sandbox: the step's own
+              # /proc/<pid>/environ is still readable by the agent's user, so the receipt proves good-faith reading, not a secret.
+              DIFF_RECEIPTS_KEPT="${DIFF_RECEIPTS:-}"; unset DIFF_RECEIPTS
               # Working directory outside the repository (and without any file of it): no configuration of the pull request
               # is picked up by the engines from there, the checkout at /workspace/repo is read-only
               cd /workspace/review
 
               PROMPT="Review the pull request described in /workspace/review-context.md. Load the 'code-review' skill with the skill tool and follow it exactly.
               The repository is checked out at the head commit of the pull request in /workspace/repo; the diff is /workspace/pr.diff and the changed files are listed in /workspace/pr-files.txt.
+              Read the diff in the parts listed in /workspace/diff-index.md (Read each part file in full, in order): the last line of every part is a receipt (RECEIPT NNN:xxxxxx) that you copy into read_parts of review.json. A review that did not read every part is not posted as an approval. Do not open a part you do not read, and do not list a receipt you did not see.
               Every remark quotes the line it points to (field quote): the pipeline checks the quote against the checkout and a remark whose quote is not there cannot block.
               Pipeline context: you run non-interactively with no GitHub credentials. Write the report to /workspace/out/review.md and the findings to /workspace/out/review.json; the pipeline posts them as one review. Do not modify, commit or push repository files and do not run gh."
 
@@ -728,6 +752,30 @@ spec:
               fi
               [ "$RC" -eq 0 ] || exit "$RC"
               # --- retry on the next engine (end) ---
+              # --- diff coverage (start) ---
+              # The pipeline, not the agent, decides whether the whole diff was read: every part of /workspace/diff-parts ends with a random
+              # receipt that the pipeline holds (DIFF_RECEIPTS_KEPT); the agent copies the ones it saw into read_parts of review.json. Missing
+              # parts: one completion pass on the same engine (same files, only the missing parts). Still missing: publish posts the review as
+              # incomplete (no approval, a "Not reviewed" section), it is not dropped.
+              if [ -n "${DIFF_RECEIPTS_KEPT:-}" ] && [ -s /workspace/out/review.md ]; then
+                DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS_KEPT")"
+                if [ -n "$DIFF_MISSING" ]; then
+                  echo "The review of ${ENG} did not read part(s) ${DIFF_MISSING} of the diff: one completion pass"
+                  cp /workspace/out/review.md /tmp/review.md.first; cp -f /workspace/out/review.json /tmp/review.json.first 2>/dev/null || true
+                  CPROMPT="Your review of the pull request in /workspace/review-context.md did not read part(s) ${DIFF_MISSING} of the diff: the receipt of each is missing from read_parts of /workspace/out/review.json. The parts are /workspace/diff-parts/part-NNN.diff and are listed in /workspace/diff-index.md. Read ONLY the missing part(s) in full (Read each file), then update /workspace/out/review.json (keep every remark and the receipts you already have, add the receipts of the parts you now read, add remarks about them, correct the verdict) and /workspace/out/review.md. Do not list a receipt you did not see. Do not modify, commit or push repository files and do not run gh."
+                  RC=0
+                  AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 15m /workspace/review.log - <<<"$CPROMPT" || RC=$?
+                  if [ ! -s /workspace/out/review.md ] || ! jq -e . /workspace/out/review.json >/dev/null 2>&1; then
+                    echo "The completion pass left no valid review: the first review stays"
+                    cp /tmp/review.md.first /workspace/out/review.md; [ -f /tmp/review.json.first ] && cp /tmp/review.json.first /workspace/out/review.json
+                  fi
+                  DIFF_MISSING="$(review_diff_missing /workspace/out/review.json "$DIFF_RECEIPTS_KEPT")"
+                  echo "After the completion pass (exit ${RC}) the review has not read: ${DIFF_MISSING:-nothing}"
+                else
+                  echo "The review read every part of the diff"
+                fi
+              fi
+              # --- diff coverage (end) ---
               # The checkout is read-only; this only shows that nothing changed it
               git -c safe.directory='*' -C /workspace/repo --no-optional-locks status --short | head -n 20 || true
               test -s /workspace/out/review.md || { echo "The agent wrote no review"; exit 1; }
@@ -764,6 +812,8 @@ spec:
           value: $(tasks.prepare.results.skip)
         - name: engine
           value: $(tasks.review.results.engine)
+        - name: diff-receipts
+          value: $(tasks.prepare.results.diff-receipts)
       taskSpec:
         results:
           - name: observe
@@ -790,6 +840,9 @@ spec:
             type: string
           - name: engine
             type: string
+          - name: diff-receipts
+            type: string
+            default: ""
         # Writable for one file only: out/net-error (publish cannot reach GitHub: the marker that report-failure reads and resume
         # classes network). It was read-only before and the write failed silently, so no review run was ever resumed after it (asf#752).
         workspaces:
@@ -855,6 +908,8 @@ spec:
                 value: $(params.skip)
               - name: REVIEW_ENGINE_LABEL
                 value: $(params.engine)
+              - name: DIFF_RECEIPTS
+                value: $(params.diff-receipts)
               - name: REVIEW_OBSERVE_OUT
                 value: $(results.observe.path)
               - name: REVIEW_RESULT_OUT
